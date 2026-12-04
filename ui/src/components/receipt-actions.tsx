@@ -136,7 +136,7 @@ export function ReceiptActions({ r, inDetails = false, size = "sm" }: { r: Recei
   }
 
   return (
-    <div className="flex shrink-0 items-center gap-1">
+    <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1">
       {primary && (
         <Button
           size={size}
