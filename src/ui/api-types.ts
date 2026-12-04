@@ -1,6 +1,6 @@
 // JSON shapes the API returns. The UI (ui/) imports these, so this file imports nothing.
 
-export type Action = "match" | "retry" | "delete";
+export type Action = "match" | "retry" | "merge" | "delete";
 export type Tone = "info" | "warn" | "bad" | "ok" | "neutral";
 /** Where a receipt is on its way to being filed; the UI groups and filters by this, never by state. */
 export type Stage = "reading" | "needs_you" | "waiting" | "filed" | "duplicate";
@@ -25,6 +25,8 @@ export interface ReceiptRow {
   currency: string | null;
   filedAt: string | null; // ISO time it was attached in FreeAgent
   pinnedBy: "auto" | "manual" | null;
+  /** Other receipts that fit this one's only bank line, so maybe the same purchase; the UI offers to merge. Filled on list and detail responses. */
+  sameLine: { id: string; title: string }[];
 }
 
 export interface ReceiptDetail extends ReceiptRow {
@@ -45,5 +47,7 @@ export interface ReceiptResponse { receipt: ReceiptDetail; files: FileInfo[]; ev
 /** The email as it arrived; bodyUrl serves its body (sandboxed), null once filing removed it. */
 export interface EmailInfo { from: string | null; subject: string | null; date: string | null; bodyUrl: string | null }
 export interface MatchResponse { receipt: ReceiptRow; receiptDay: string; windowDays: number; lines: MatchLine[]; files: FileInfo[]; email: EmailInfo }
+/** The receipts `receipt` can merge into; `sameAmount` marks the likely same purchase, listed first. */
+export interface MergeResponse { receipt: ReceiptRow; targets: (ReceiptRow & { sameAmount: boolean })[] }
 export interface SettingsResponse { forwardAddress: string | null; connected: boolean; baseUrl: string }
 export interface ErrorResponse { error: string }

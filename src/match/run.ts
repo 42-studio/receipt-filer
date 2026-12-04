@@ -96,7 +96,7 @@ export async function runMatcher(env: Env, partial: Partial<Deps> = {}, onlyRece
     }
   };
 
-  const handle = async (r: Receipt, decision: Decision | undefined, contested: (url: string) => boolean) => {
+  const handle = async (r: Receipt, decision: Decision | undefined, byId: Map<string, Receipt>) => {
     if (r.pinnedLine) {
       const line = await d.fa.getBankLine(env, r.pinnedLine);
       if (!line) {
@@ -106,9 +106,10 @@ export async function runMatcher(env: Env, partial: Partial<Deps> = {}, onlyRece
       return file(r, line);
     }
     if (!decision) return; // FreeAgent could not be listed, or the receipt has no reading
-    if (decision.kind === "match" && contested(decision.line.url)) {
+    if (decision.kind === "match" && r.rivals.length) {
       if (r.state === "needs_choice") return;
-      await setState(r, "needs_choice", null, `Another receipt also fits this bank line (${decision.line.url}); choose one`);
+      const names = r.rivals.map((id) => byId.get(id)).map((o) => o?.supplier || o?.subject || o?.id).join(", ");
+      await setState(r, "needs_choice", null, `Another receipt also fits this bank line (${decision.line.url}): ${names}. Choose a bank line, or merge them if they are the same purchase`);
       return note("needs_choice", { ...r, state: "needs_choice", reason: null });
     }
     if (decision.kind === "match") {
@@ -145,7 +146,7 @@ export async function runMatcher(env: Env, partial: Partial<Deps> = {}, onlyRece
 
     // A line may be pinned on its own only when it is a candidate for exactly one receipt.
     const decisions = new Map<string, Decision>();
-    const claims = new Map<string, number>();
+    const claims = new Map<string, Receipt[]>();
     for (const r of lines ? unpinned : []) {
       try {
         const day = dateOf(r);
@@ -155,17 +156,21 @@ export async function runMatcher(env: Env, partial: Partial<Deps> = {}, onlyRece
           lines!, used, rate,
         );
         decisions.set(r.id, decision);
-        for (const l of decision.kind === "match" ? [decision.line] : decision.kind === "choice" ? decision.lines : []) claims.set(l.url, (claims.get(l.url) ?? 0) + 1);
+        for (const l of decision.kind === "match" ? [decision.line] : decision.kind === "choice" ? decision.lines : []) claims.set(l.url, [...(claims.get(l.url) ?? []), r]);
       } catch (e) {
         if (isDown(e)) throw e;
         console.error("match failed", r.id, e);
       }
     }
-    const contested = (url: string) => (claims.get(url) ?? 0) > 1;
 
+    const byId = new Map(all.map((r) => [r.id, r]));
     for (const r of receipts) {
       try {
-        await handle(r, decisions.get(r.id), contested);
+        const decision = decisions.get(r.id);
+        // Other receipts whose reading also fits this receipt's only line: the UI offers to merge them. Kept as is when no decision was made.
+        const rivals = decision?.kind === "match" ? (claims.get(decision.line.url) ?? []).filter((o) => o.id !== r.id).map((o) => o.id) : decision || r.pinnedLine ? [] : r.rivals;
+        if (rivals.join() !== r.rivals.join()) await updateReceipt(env.DB, r.id, { rivals });
+        await handle({ ...r, rivals }, decision, byId);
       } catch (e) {
         if (isDown(e)) throw e;
         console.error("match failed", r.id, e);

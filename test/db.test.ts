@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { beforeEach, expect, it } from "vitest";
 import {
   addEvent, addFile, claimForAttach, createReceipt, deleteReceipt, findByMessageId, findDuplicateFile, getReceipt,
-  getSetting, listEvents, listFiles, listOpen, listReceipts, pin, releaseClaim, setSetting, unpin, updateReceipt, usedLines,
+  getSetting, listEvents, listFiles, listOpen, listReceipts, mergeInto, pin, releaseClaim, setSetting, unpin, updateReceipt, usedLines,
 } from "../src/db";
 
 const db = env.DB;
@@ -77,6 +77,21 @@ it("deleteReceipt removes rows and returns its files", async () => {
   await addEvent(db, a.id, "hello");
   expect(await deleteReceipt(db, a.id)).toEqual([f]);
   for (const t of ["receipts", "files", "events"]) expect((await db.prepare(`SELECT COUNT(*) n FROM ${t}`).first<{ n: number }>())!.n).toBe(0);
+});
+
+// A merge that lands while a delete is under way moves the files to the other receipt; the delete must not return them,
+// or the caller removes their stored copies and the kept receipt can never be filed.
+it("deleteReceipt returns only the files it deleted when a merge moves them first", async () => {
+  const a = await createReceipt(db, { ...base, state: "waiting_payment" });
+  const b = await createReceipt(db, { ...base, messageId: "m2", state: "waiting_payment" });
+  const f = await addFile(db, file(a.id));
+  // the merge runs just before the delete's batch, as a second request would
+  const racing = {
+    prepare: (q: string) => db.prepare(q),
+    batch: async (s: D1PreparedStatement[]) => { await mergeInto(db, a.id, b.id, ["waiting_payment"], "merged"); return db.batch(s); },
+  } as unknown as D1Database;
+  expect(await deleteReceipt(racing, a.id)).toEqual([]);
+  expect(await listFiles(db, b.id)).toEqual([{ ...f, receiptId: b.id }]);
 });
 
 it("lists events in order", async () => {

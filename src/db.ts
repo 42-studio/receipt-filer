@@ -5,6 +5,7 @@ export interface Receipt {
   state: State; reason: Reason | null; supplier: string | null; totalMinor: number | null; currency: string | null; receiptDate: string | null;
   confidence: number | null; inputKind: "text" | "image" | null; pinnedLine: string | null; pinnedBy: "auto" | "manual" | null;
   explanationUrl: string | null; attachmentUrls: string[] | null; duplicateOf: string | null; notified: string[]; filedAt: string | null; updatedAt: string;
+  rivals: string[]; // ids of open receipts that fit the same single bank line, as of the last matcher run
 }
 export interface StoredFile { id: string; receiptId: string; r2Key: string; filename: string; contentType: string; size: number; sha256: string }
 
@@ -15,13 +16,13 @@ const COLS: Record<keyof Receipt, string> = {
   id: "id", messageId: "message_id", receivedAt: "received_at", emailDate: "email_date", sender: "sender", subject: "subject", body: "body",
   bodyIsHtml: "body_is_html", state: "state", reason: "reason", supplier: "supplier", totalMinor: "total_minor", currency: "currency",
   receiptDate: "receipt_date", confidence: "confidence", inputKind: "input_kind", pinnedLine: "pinned_line", pinnedBy: "pinned_by",
-  explanationUrl: "explanation_url", attachmentUrls: "attachment_urls", duplicateOf: "duplicate_of", notified: "notified", filedAt: "filed_at", updatedAt: "updated_at",
+  explanationUrl: "explanation_url", attachmentUrls: "attachment_urls", duplicateOf: "duplicate_of", notified: "notified", filedAt: "filed_at", updatedAt: "updated_at", rivals: "rivals",
 };
 
 function toColumn(key: keyof Receipt, v: unknown): unknown {
   if (v === undefined) return null;
   if (key === "bodyIsHtml") return v ? 1 : 0;
-  if (key === "attachmentUrls" || key === "notified") return v === null ? null : JSON.stringify(v);
+  if (key === "attachmentUrls" || key === "notified" || key === "rivals") return v === null ? null : JSON.stringify(v);
   return v;
 }
 
@@ -31,6 +32,7 @@ function fromRow(r: Row): Receipt {
   o.bodyIsHtml = r.body_is_html === 1;
   o.attachmentUrls = r.attachment_urls == null ? null : JSON.parse(r.attachment_urls as string);
   o.notified = JSON.parse((r.notified as string) ?? "[]");
+  o.rivals = JSON.parse((r.rivals as string) ?? "[]");
   return o as unknown as Receipt;
 }
 
@@ -89,13 +91,33 @@ export async function updateReceipt(db: D1Database, id: string, patch: Partial<R
 }
 
 export async function deleteReceipt(db: D1Database, id: string): Promise<StoredFile[]> {
-  const files = await listFiles(db, id);
-  await db.batch([
-    db.prepare("DELETE FROM files WHERE receipt_id = ?").bind(id),
+  // The files come from the delete itself: a list read first could name files a merge has since moved to another receipt.
+  const [files] = await db.batch<Row>([
+    db.prepare("DELETE FROM files WHERE receipt_id = ? RETURNING *").bind(id),
     db.prepare("DELETE FROM events WHERE receipt_id = ?").bind(id),
     db.prepare("DELETE FROM receipts WHERE id = ?").bind(id),
   ]);
-  return files;
+  return files.results.map(fileFromRow);
+}
+
+/**
+ * Moves every file of receipt `from` onto receipt `into`, notes it on `into`, and deletes `from`, in one transaction.
+ * Nothing changes, and it returns false, unless both receipts are unclaimed and unfiled and `into` is in one of `intoStates`.
+ */
+export async function mergeInto(db: D1Database, from: string, into: string, intoStates: string[], message: string): Promise<boolean> {
+  const states = intoStates.map((_, i) => `?${i + 5}`).join(",");
+  // Every statement carries the same check, so either all of them run or none does.
+  const ok = `EXISTS (SELECT 1 FROM receipts WHERE id = ?1 AND attach_claimed_at IS NULL AND attachment_urls IS NULL)
+    AND EXISTS (SELECT 1 FROM receipts WHERE id = ?2 AND attach_claimed_at IS NULL AND attachment_urls IS NULL AND state IN (${states}))`;
+  const params = [from, into, now(), message, ...intoStates];
+  const results = await db.batch([
+    db.prepare(`INSERT INTO events (receipt_id, at, message) SELECT ?2, ?3, ?4 WHERE ${ok}`).bind(...params),
+    db.prepare(`UPDATE files SET receipt_id = ?2 WHERE receipt_id = ?1 AND ${ok}`).bind(...params),
+    db.prepare(`UPDATE receipts SET updated_at = ?3 WHERE id = ?2 AND ${ok}`).bind(...params),
+    db.prepare(`DELETE FROM events WHERE receipt_id = ?1 AND ${ok}`).bind(...params),
+    db.prepare(`DELETE FROM receipts WHERE id = ?1 AND ${ok}`).bind(...params),
+  ]);
+  return results[4].meta.changes > 0;
 }
 
 export async function addFile(db: D1Database, f: Omit<StoredFile, "id"> & { id?: string }): Promise<StoredFile> {

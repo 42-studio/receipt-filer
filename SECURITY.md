@@ -10,7 +10,7 @@ Receipt filer has one user, the owner. It holds FreeAgent OAuth tokens that can 
 
 ### Access
 
-1. Only the owner reaches the app. Every request, including `/health`, the API and the UI's static files, passes the owner check in `src/ui/app.ts`: a Cloudflare Access identity whose email equals `OWNER_EMAIL`. A missing identity, another email, or a blank `OWNER_EMAIL` gets 403. `run_worker_first` in `wrangler.jsonc` keeps the static files behind this check.
+1. Only the owner reaches the app. Every request, including `/health`, the API and the UI's static files, passes the owner check in `src/ui/app.ts`: a Cloudflare Access identity whose email equals `OWNER_EMAIL`. In production that identity is the Access JWT (`src/ui/access.ts`), checked for signature, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` and expiry; the header alone proves nothing. A missing or invalid identity, another email, or a blank `OWNER_EMAIL` gets 403. `run_worker_first` in `wrangler.jsonc` keeps the static files behind this check.
 2. A request that changes data uses a method other than GET, and its `Origin` must equal the request's own origin. The one exception is the OAuth pair, because the protocol needs GET: `/oauth/start` is a link (a form's `form-action` would block the redirect to FreeAgent) and FreeAgent returns to `/oauth/callback` with a GET. The `state` parameter is what protects them (rule 9). The most a forged visit to `/oauth/start` can do is replace the state of a sign-in already in progress, which then has to start again.
 3. The UI page's Content-Security-Policy allows scripts and styles from the Worker's own origin only (plus inline style attributes), and `frame-ancestors 'none'`.
 

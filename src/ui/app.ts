@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono";
-import { addEvent, deleteReceipt, getReceipt, getSetting, listEvents, listFiles, listReceipts, pin, releaseClaim, unpin, updateReceipt, usedLines, type Receipt, type State, type StoredFile } from "../db";
+import { addEvent, deleteReceipt, getReceipt, getSetting, listEvents, listFiles, listReceipts, mergeInto, pin, releaseClaim, unpin, updateReceipt, usedLines, type Receipt, type State, type StoredFile } from "../db";
 import { MANUAL_MATCH_DAYS, type Env } from "../env";
 import * as freeagent from "../freeagent/client";
 import { FreeAgentAuthError, FreeAgentUnavailable } from "../freeagent/client";
@@ -7,28 +7,32 @@ import { rateToGbp } from "../match/fx";
 import { decide } from "../match/matcher";
 import { runMatcher } from "../match/run";
 import { readReceipt } from "../read/reader";
-import type { Action, EmailInfo, Stage, FileInfo, ListResponse, MatchResponse, ReceiptDetail, ReceiptResponse, ReceiptRow, SettingsResponse, Tone } from "./api-types";
+import { accessJwtEmail, fetchCerts, type Certs } from "./access";
+import type { Action, EmailInfo, Stage, FileInfo, ListResponse, MatchResponse, MergeResponse, ReceiptDetail, ReceiptResponse, ReceiptRow, SettingsResponse, Tone } from "./api-types";
 
 export interface AppDeps {
   fa: Pick<typeof freeagent, "listBankLines" | "getBankLine" | "authoriseUrl" | "exchangeCode" | "isConnected">;
   read: (env: Env, receiptId: string) => Promise<void>;
   runMatcher: (env: Env, receiptId: string) => Promise<void>;
   rate: typeof rateToGbp;
+  certs: Certs;
 }
 
-const defaults: AppDeps = { fa: freeagent, read: (env, id) => readReceipt(env, id), runMatcher: (env, id) => runMatcher(env, {}, id), rate: rateToGbp };
+const defaults: AppDeps = { fa: freeagent, read: (env, id) => readReceipt(env, id), runMatcher: (env, id) => runMatcher(env, {}, id), rate: rateToGbp, certs: fetchCerts };
 
 // The table under "Receipt states" in the design. It is binding.
 const ACTIONS: Record<State, Action[]> = {
   reading: ["delete"], // it can sit here for up to a day when the model is down
-  could_not_read: ["match", "retry", "delete"],
-  duplicate: ["delete"],
-  waiting_payment: ["match", "retry", "delete"],
-  needs_choice: ["match", "delete"],
-  waiting_explanation: ["match", "delete"],
+  could_not_read: ["match", "retry", "merge", "delete"],
+  duplicate: ["delete"], // its files are already stored on another receipt
+  waiting_payment: ["match", "retry", "merge", "delete"],
+  needs_choice: ["match", "merge", "delete"],
+  waiting_explanation: ["match", "merge", "delete"],
   filed: ["delete"],
-  failed: ["match", "retry", "delete"],
+  failed: ["match", "retry", "merge", "delete"],
 };
+// A receipt can take another's files only in a state that can merge; the files are attached with its own when it is filed.
+const MERGE_STATES = (Object.keys(ACTIONS) as State[]).filter((s) => ACTIONS[s].includes("merge"));
 const STATE_LABEL: Record<State, string> = {
   reading: "Reading", could_not_read: "Could not read", duplicate: "Duplicate", waiting_payment: "Waiting for payment",
   needs_choice: "Needs your choice", waiting_explanation: "Matched, waiting for explanation", filed: "Filed", failed: "Failed",
@@ -66,16 +70,26 @@ const money = (minor: number | null, currency: string | null) => {
 };
 const receiptDay = (r: Receipt) => r.receiptDate ?? r.emailDate?.slice(0, 10) ?? r.receivedAt.slice(0, 10);
 
-const row = (r: Receipt): ReceiptRow => ({
-  id: r.id, title: r.supplier || r.subject || "(no subject)", subject: r.subject, supplier: r.supplier,
+// "Fwd: Re: Your order" names the receipt "Your order": the forwarding prefixes say nothing about it.
+const titleOf = (r: Receipt) => r.supplier || r.subject?.replace(/^(?:\s*(?:fwd?|fw|re)\s*:)+\s*/i, "") || r.subject || "(no subject)";
+/** The rivals still open and mergeable, looked up in `pool`; none once this receipt itself cannot merge. */
+const sameLineOf = (r: Receipt, pool: Receipt[]): ReceiptRow["sameLine"] =>
+  !ACTIONS[r.state].includes("merge") ? [] : pool
+    .filter((o) => r.rivals.includes(o.id) && ACTIONS[o.state].includes("merge"))
+    .map((o) => ({ id: o.id, title: titleOf(o) }));
+
+const row = (r: Receipt, sameLine: ReceiptRow["sameLine"] = []): ReceiptRow => ({
+  id: r.id, title: titleOf(r), subject: r.subject, supplier: r.supplier,
   amount: money(r.totalMinor, r.currency), received: r.receivedAt.slice(0, 10),
   state: r.state, stateLabel: STATE_LABEL[r.state], tone: STATE_TONE[r.state], stage: STAGE[r.state],
-  reason: r.reason ? (REASON_LABEL[r.reason] ?? r.reason) : null, actions: ACTIONS[r.state], primary: PRIMARY[r.state] ?? null,
-  matchLabel: r.state === "waiting_explanation" ? "Change bank line" : "Match by hand", duplicateOf: r.duplicateOf,
-  totalMinor: r.totalMinor, currency: r.currency, filedAt: r.filedAt, pinnedBy: r.pinnedBy,
+  reason: r.reason ? (REASON_LABEL[r.reason] ?? r.reason) : null, actions: ACTIONS[r.state],
+  // Another receipt on the same bank line makes it one question, "same purchase?", with these two answers.
+  primary: sameLine.length ? { action: "merge", label: "Yes, merge" } : (PRIMARY[r.state] ?? null),
+  matchLabel: sameLine.length ? "No, pick a line" : r.state === "waiting_explanation" ? "Change bank line" : "Match by hand", duplicateOf: r.duplicateOf,
+  totalMinor: r.totalMinor, currency: r.currency, filedAt: r.filedAt, pinnedBy: r.pinnedBy, sameLine,
 });
-const detail = (r: Receipt): ReceiptDetail => ({
-  ...row(r), receiptDate: r.receiptDate, confidence: r.confidence === null ? null : `${r.confidence.toFixed(2)} (${r.inputKind ?? "?"})`,
+const detail = (r: Receipt, sameLine: ReceiptRow["sameLine"] = []): ReceiptDetail => ({
+  ...row(r, sameLine), receiptDate: r.receiptDate, confidence: r.confidence === null ? null : `${r.confidence.toFixed(2)} (${r.inputKind ?? "?"})`,
   sender: r.sender, pinnedLine: r.pinnedLine, filed: r.state === "filed",
 });
 
@@ -113,14 +127,20 @@ export function createApp(partial: Partial<AppDeps> = {}) {
   type Status = 400 | 404 | 409 | 503 | 500;
   const fail = (c: C, status: Status, error: string) => c.json({ error }, status);
 
-  // Access puts the signed-in person on the execution context. No context identity means Access did not authenticate this request.
+  // The signed-in person comes from ctx.access when Cloudflare provides it (wrangler dev, tests), else from the
+  // Access JWT, which production needs because the assets router drops ctx.access (see ./access.ts).
+  // No valid identity means Access did not authenticate this request.
   // This runs before everything, the UI's static files included (run_worker_first).
   app.use("*", async (c, next) => {
     const owner = c.env.OWNER_EMAIL?.trim().toLowerCase();
     let email: string | undefined;
     try {
-      email = (await (c.executionCtx as ExecutionContext).access?.getIdentity())?.email?.trim().toLowerCase();
-    } catch {
+      const access = (c.executionCtx as ExecutionContext).access;
+      const jwt = c.req.header("Cf-Access-Jwt-Assertion");
+      email = access ? (await access.getIdentity())?.email : jwt ? await accessJwtEmail(jwt, c.env.ACCESS_TEAM_DOMAIN, c.env.ACCESS_AUD, d.certs) : undefined;
+      email = email?.trim().toLowerCase();
+    } catch (e) {
+      console.error("owner check", e);
       email = undefined;
     }
     if (!owner || email !== owner) return c.text("Forbidden", 403);
@@ -139,7 +159,10 @@ export function createApp(partial: Partial<AppDeps> = {}) {
 
   app.get("/health", (c) => c.text("ok"));
 
-  app.get("/api/receipts", async (c) => c.json({ receipts: (await listReceipts(c.env.DB)).map(row) } satisfies ListResponse));
+  app.get("/api/receipts", async (c) => {
+    const all = await listReceipts(c.env.DB);
+    return c.json({ receipts: all.map((r) => row(r, sameLineOf(r, all))) } satisfies ListResponse);
+  });
 
   app.get("/api/settings", async (c) =>
     c.json({ forwardAddress: c.env.FORWARD_ADDRESS || null, connected: await d.fa.isConnected(c.env), baseUrl: c.env.FREEAGENT_BASE_URL } satisfies SettingsResponse));
@@ -173,14 +196,16 @@ export function createApp(partial: Partial<AppDeps> = {}) {
   const guard = async (c: C, action: Action): Promise<Receipt | Response> => {
     const r = await getReceipt(c.env.DB, c.req.param("id")!);
     if (!r) return fail(c, 404, "No such receipt.");
-    if (!ACTIONS[r.state].includes(action)) return fail(c, 409, `${STATE_LABEL[r.state]} receipts cannot be ${action === "match" ? "matched" : action === "retry" ? "retried" : "deleted"}.`);
+    const verb: Record<Action, string> = { match: "matched", retry: "retried", merge: "merged", delete: "deleted" };
+    if (!ACTIONS[r.state].includes(action)) return fail(c, 409, `${STATE_LABEL[r.state]} receipts cannot be ${verb[action]}.`);
     return r;
   };
 
   app.get("/api/receipts/:id", async (c) => {
     const r = await getReceipt(c.env.DB, c.req.param("id"));
     if (!r) return fail(c, 404, "No such receipt.");
-    return c.json({ receipt: detail(r), files: fileInfos(r, await listFiles(c.env.DB, r.id)), events: await listEvents(c.env.DB, r.id), email: emailInfo(r) } satisfies ReceiptResponse);
+    const rivals = (await Promise.all(r.rivals.map((id) => getReceipt(c.env.DB, id)))).filter((o) => o !== null);
+    return c.json({ receipt: detail(r, sameLineOf(r, rivals)), files: fileInfos(r, await listFiles(c.env.DB, r.id)), events: await listEvents(c.env.DB, r.id), email: emailInfo(r) } satisfies ReceiptResponse);
   });
 
   app.get("/api/receipts/:id/body", async (c) => {
@@ -262,6 +287,37 @@ export function createApp(partial: Partial<AppDeps> = {}) {
     await d.read(c.env, r.id);
     await d.runMatcher(c.env, r.id);
     return c.json({ receipt: detail((await getReceipt(c.env.DB, r.id))!) });
+  });
+
+  // The receipts this one can merge into; those with the same amount (likely the same purchase) first.
+  app.get("/api/receipts/:id/merge", async (c) => {
+    const r = await guard(c, "merge");
+    if (r instanceof Response) return r;
+    const same = (o: Receipt) => r.totalMinor !== null && o.totalMinor === r.totalMinor && o.currency === r.currency;
+    const targets = (await listReceipts(c.env.DB))
+      .filter((o) => o.id !== r.id && MERGE_STATES.includes(o.state))
+      .sort((a, b) => Number(same(b)) - Number(same(a))) // stable: newest first within each group
+      .map((o) => ({ ...row(o), sameAmount: same(o) }));
+    return c.json({ receipt: row(r), targets } satisfies MergeResponse);
+  });
+
+  // Moves this receipt's files onto another receipt and deletes this one, so both sets of files are filed on one bank line.
+  app.post("/api/receipts/:id/merge", async (c) => {
+    const r = await guard(c, "merge");
+    if (r instanceof Response) return r;
+    const into = ((await c.req.json().catch(() => ({}))) as { into?: unknown }).into;
+    const target = typeof into === "string" && into !== r.id ? await getReceipt(c.env.DB, into) : null;
+    if (!target) return fail(c, 400, "Choose another receipt to merge into.");
+    if (!MERGE_STATES.includes(target.state)) return fail(c, 409, `${STATE_LABEL[target.state]} receipts cannot take another receipt's files.`);
+    const files = await listFiles(c.env.DB, r.id);
+    if (!files.length) return fail(c, 400, "This receipt has no files to merge. Delete it instead.");
+    const title = row(r).title;
+    const note = `Merged in ${files.length} file(s) from ${title} (receipt ${r.id}, received ${r.receivedAt.slice(0, 10)})`;
+    if (!(await mergeInto(c.env.DB, r.id, target.id, MERGE_STATES, note))) {
+      return fail(c, 409, "One of these receipts is being filed now or is already in FreeAgent. Reload the page and check.");
+    }
+    await d.runMatcher(c.env, target.id); // the bank line may now fit only the receipt that is left
+    return c.json({ receipt: detail((await getReceipt(c.env.DB, target.id))!) });
   });
 
   app.delete("/api/receipts/:id", async (c) => {

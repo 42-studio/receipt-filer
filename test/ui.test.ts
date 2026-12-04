@@ -4,7 +4,7 @@ import { addFile, createReceipt, getReceipt, getSetting, listEvents, listFiles, 
 import type { Env } from "../src/env";
 import { FreeAgentUnavailable, pickExplanation, type BankLine } from "../src/freeagent/client";
 import { runMatcher } from "../src/match/run";
-import type { ListResponse, MatchResponse, ReceiptResponse, SettingsResponse } from "../src/ui/api-types";
+import type { ListResponse, MatchResponse, MergeResponse, ReceiptResponse, SettingsResponse } from "../src/ui/api-types";
 import { createApp, type AppDeps } from "../src/ui/app";
 
 const OWNER = "owner@example.com";
@@ -13,13 +13,15 @@ const NOW = new Date("2026-11-15T10:00:00Z");
 const ASSETS = { fetch: async (req: Request) => new Response(`<!DOCTYPE html><title>ui ${new URL(req.url).pathname}</title>`, { headers: { "Content-Type": "text/html" } }) };
 // defineProperty, not assignment: assigning through the prototype would write to the shared env.
 const withVars = (vars: Record<string, unknown>) => Object.create(env, Object.fromEntries(Object.entries(vars).map(([k, value]) => [k, { value }]))) as Env;
-const E = withVars({ ASSETS: ASSETS as never, OWNER_EMAIL: OWNER, FORWARD_ADDRESS: "receipts-k3v9x2@example.com", APP_URL: "https://receipts.example.com" });
+const TEAM = "https://team.example.com";
+const AUD = "test-aud";
+const E = withVars({ ASSETS: ASSETS as never, OWNER_EMAIL: OWNER, ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: AUD, FORWARD_ADDRESS: "receipts-k3v9x2@example.com", APP_URL: "https://receipts.example.com" });
 const line = (n: number, o: Partial<BankLine> = {}): BankLine => ({ url: `${BASE}/bank_transactions/${n}`, datedOn: "2026-11-14", amountMinor: -2400, description: "ACME LTD", explanations: [{ url: `${BASE}/bank_transaction_explanations/${n}`, grossMinor: -2400 }], ...o });
 
 // Fakes only: no FreeAgent, rate, AI or email call is made.
 function setup(lines: BankLine[] = [line(1)]) {
   const calls: string[] = [];
-  const f = { lines, listError: null as Error | null, attached: [] as string[] };
+  const f = { lines, listError: null as Error | null, attached: [] as string[], keys: [] as JsonWebKey[], certUrls: [] as string[] };
   const fa = {
     listBankLines: async (_e: Env, from: string, gbpOnly = true) => { calls.push(`list ${from}${gbpOnly ? "" : " all currencies"}`); if (f.listError) throw f.listError; return f.lines; },
     getBankLine: async (_e: Env, url: string) => { calls.push(`get ${url}`); if (f.listError) throw f.listError; return f.lines.find((l) => l.url === url) ?? null; },
@@ -31,15 +33,16 @@ function setup(lines: BankLine[] = [line(1)]) {
   };
   const read = vi.fn(async (_e: Env, id: string) => { await updateReceipt(env.DB, id, { state: "waiting_payment", reason: null, supplier: "Acme", totalMinor: 2400, currency: "GBP", receiptDate: "2026-11-13", confidence: 0.9, inputKind: "text" }); });
   const match = (e: Env, id: string) => runMatcher(e, { fa, rate: async () => 1, notify: vi.fn(async () => {}), now: () => NOW, read: read as never, convert: async (_e, x) => x }, id);
-  const deps: AppDeps = { fa, read, runMatcher: match, rate: async () => 1 };
+  const deps: AppDeps = { fa, read, runMatcher: match, rate: async () => 1, certs: async (url) => { f.certUrls.push(url); return { keys: f.keys }; } };
   const app = createApp(deps);
   const ctx = (email: string | null | undefined) => ({ waitUntil() {}, passThroughOnException() {}, ...(email === undefined ? {} : { access: { aud: "aud", getIdentity: async () => (email === null ? undefined : { email }) } }) }) as unknown as ExecutionContext;
-  const call = (path: string, o: { method?: string; email?: string | null; noAccess?: boolean; origin?: string | null; json?: unknown; e?: Env } = {}) => {
+  const call = (path: string, o: { method?: string; email?: string | null; noAccess?: boolean; jwt?: string; origin?: string | null; json?: unknown; e?: Env } = {}) => {
     const method = o.method ?? "GET";
     const headers: Record<string, string> = {};
+    if (o.jwt !== undefined) headers["Cf-Access-Jwt-Assertion"] = o.jwt;
     if (method !== "GET" && o.origin !== null) headers.Origin = o.origin ?? "http://localhost";
     if (o.json !== undefined) headers["Content-Type"] = "application/json";
-    return app.request(path, { method, headers, ...(o.json !== undefined ? { body: JSON.stringify(o.json) } : {}), redirect: "manual" }, o.e ?? E, ctx(o.noAccess ? undefined : (o.email === undefined ? OWNER : o.email)));
+    return app.request(path, { method, headers, ...(o.json !== undefined ? { body: JSON.stringify(o.json) } : {}), redirect: "manual" }, o.e ?? E, ctx(o.noAccess || o.jwt !== undefined ? undefined : (o.email === undefined ? OWNER : o.email)));
   };
   const json = async <T = any>(path: string, o?: Parameters<typeof call>[1]) => (await (await call(path, o)).json()) as T;
   const matchLine = (id: string, url: string) => call(`/api/receipts/${id}/match`, { method: "POST", json: { line: url } });
@@ -71,6 +74,56 @@ it("refuses a request with no Access identity or another person's identity", asy
     expect((await call(path)).status, path).toBe(200);
   }
   expect((await call("/", { email: " Owner@Example.com " })).status).toBe(200);
+});
+
+// Production has no ctx.access (the assets router drops it), so the Worker checks the Access JWT itself.
+const b64 = (b: Uint8Array | string) => btoa(typeof b === "string" ? b : String.fromCharCode(...b)).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
+async function signer(kid: string) {
+  const pair = (await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"])) as CryptoKeyPair;
+  const jwk = { ...((await crypto.subtle.exportKey("jwk", pair.publicKey)) as JsonWebKey), kid };
+  const sign = async (claims: Record<string, unknown>, header: Record<string, unknown> = { alg: "RS256", kid }) => {
+    const unsigned = `${b64(JSON.stringify(header))}.${b64(JSON.stringify(claims))}`;
+    return `${unsigned}.${b64(new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey, new TextEncoder().encode(unsigned))))}`;
+  };
+  return { jwk, sign };
+}
+const claims = (o: Record<string, unknown> = {}) => ({ iss: TEAM, aud: [AUD], email: OWNER, exp: Math.floor(Date.now() / 1000) + 600, nbf: Math.floor(Date.now() / 1000) - 10, ...o });
+
+it("lets the owner in with a valid Access JWT when there is no ctx.access", async () => {
+  const { call, f } = setup();
+  const k = await signer(`kid-${crypto.randomUUID()}`);
+  f.keys = [k.jwk];
+  const token = await k.sign(claims());
+  for (const path of ["/", "/api/receipts", "/assets/index.js", "/health"]) expect((await call(path, { jwt: token })).status, path).toBe(200);
+  expect(f.certUrls).toContain(`${TEAM}/cdn-cgi/access/certs`);
+  expect((await call("/", { jwt: await k.sign(claims({ email: " Owner@Example.com " })) })).status).toBe(200);
+});
+
+it("refuses an Access JWT that is forged, expired, for another app or for another person", async () => {
+  const { call, f } = setup();
+  const kid = `kid-${crypto.randomUUID()}`;
+  const k = await signer(kid);
+  const forger = await signer(kid); // same kid, different key
+  f.keys = [k.jwk];
+  const bad = {
+    "another person": await k.sign(claims({ email: "someone-else@example.com" })),
+    "no email": await k.sign(claims({ email: undefined })),
+    "another application": await k.sign(claims({ aud: ["other-aud"] })),
+    "another team": await k.sign(claims({ iss: "https://evil.cloudflareaccess.com" })),
+    expired: await k.sign(claims({ exp: Math.floor(Date.now() / 1000) - 1 })),
+    "not yet valid": await k.sign(claims({ nbf: Math.floor(Date.now() / 1000) + 3600 })),
+    "signed by another key": await forger.sign(claims()),
+    "an unknown kid": await (await signer("kid-unknown")).sign(claims()),
+    "alg none": `${b64(JSON.stringify({ alg: "none", kid }))}.${b64(JSON.stringify(claims()))}.`,
+    "a tampered payload": (await k.sign(claims({ email: "someone-else@example.com" }))).replace(/^([^.]+)\.[^.]+/, (_m, h) => `${h}.${b64(JSON.stringify(claims()))}`),
+    garbage: "not.a.jwt",
+    empty: "",
+  };
+  for (const [why, jwt] of Object.entries(bad)) expect((await call("/api/receipts", { jwt })).status, why).toBe(403);
+  // No team or application configured: nothing is trusted.
+  const good = await k.sign(claims());
+  expect((await call("/", { jwt: good, e: withVars({ ASSETS, OWNER_EMAIL: OWNER, ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: "" }) })).status).toBe(403);
+  expect((await call("/", { jwt: good, e: withVars({ ASSETS, OWNER_EMAIL: OWNER, ACCESS_TEAM_DOMAIN: "", ACCESS_AUD: AUD }) })).status).toBe(403);
 });
 
 it("fails closed when OWNER_EMAIL is blank", async () => {
@@ -113,7 +166,7 @@ it("lists open receipts before filed ones with their actions", async () => {
   const { receipts } = await json<ListResponse>("/api/receipts");
   expect(receipts.map((r) => r.title)).toEqual(["Open Co", "Filed Co"]);
   expect(receipts[1]).toMatchObject({ id: filed.id, actions: ["delete"], stateLabel: "Filed", tone: "ok" });
-  expect(receipts[0]).toMatchObject({ id: open.id, actions: ["match", "retry", "delete"], amount: "GBP 24.00", stateLabel: "Waiting for payment" });
+  expect(receipts[0]).toMatchObject({ id: open.id, actions: ["match", "retry", "merge", "delete"], amount: "GBP 24.00", stateLabel: "Waiting for payment" });
   expect(receipts[0]).toMatchObject({ totalMinor: 2400, currency: "GBP", filedAt: null, pinnedBy: null, duplicateOf: null });
   await updateReceipt(env.DB, open.id, { totalMinor: 1234567890 });
   expect((await json<ListResponse>("/api/receipts")).receipts[0].amount).toBe("GBP 12,345,678.90"); // thousands grouped
@@ -143,8 +196,8 @@ it("names one guided action for each state that needs one, from the actions it a
 it("offers only the actions the state allows", async () => {
   const { call, json } = setup();
   const table: Record<string, string[]> = {
-    reading: ["delete"], could_not_read: ["match", "retry", "delete"], duplicate: ["delete"], waiting_payment: ["match", "retry", "delete"],
-    needs_choice: ["match", "delete"], waiting_explanation: ["match", "delete"], filed: ["delete"], failed: ["match", "retry", "delete"],
+    reading: ["delete"], could_not_read: ["match", "retry", "merge", "delete"], duplicate: ["delete"], waiting_payment: ["match", "retry", "merge", "delete"],
+    needs_choice: ["match", "merge", "delete"], waiting_explanation: ["match", "merge", "delete"], filed: ["delete"], failed: ["match", "retry", "merge", "delete"],
   };
   for (const [state, allowed] of Object.entries(table)) {
     const r = await make({ state: state as never });
@@ -152,6 +205,8 @@ it("offers only the actions the state allows", async () => {
     expect(receipt.actions, state).toEqual(allowed);
     if (receipt.primary) expect(allowed, `${state} primary`).toContain(receipt.primary.action);
     expect((await call(`/api/receipts/${r.id}/match`)).status, `${state} GET match`).toBe(allowed.includes("match") ? 200 : 409);
+    expect((await call(`/api/receipts/${r.id}/merge`)).status, `${state} GET merge`).toBe(allowed.includes("merge") ? 200 : 409);
+    if (!allowed.includes("merge")) expect((await call(`/api/receipts/${r.id}/merge`, { method: "POST", json: { into: r.id } })).status, `${state} merge`).toBe(409);
     if (!allowed.includes("retry")) expect((await call(`/api/receipts/${r.id}/retry`, { method: "POST" })).status, `${state} retry`).toBe(409);
     if (!allowed.includes("delete")) expect((await call(`/api/receipts/${r.id}`, { method: "DELETE" })).status, `${state} delete`).toBe(409);
   }
@@ -322,6 +377,83 @@ it("delete removes the receipt and its files and makes no FreeAgent call", async
   for (const k of keys) expect(await env.FILES.get(k)).toBeNull();
   expect(calls).toEqual([]);
   expect((await call(`/api/receipts/${r.id}`, { method: "DELETE" })).status).toBe(404);
+});
+
+// Issue #4: an order confirmation and its invoice are one purchase; both fit one line, and both files belong on it.
+it("merge moves the files onto the other receipt, deletes the merged one, and files both files on the line", async () => {
+  const { call, json, f, fa } = setup();
+  const order = await make({ supplier: null, subject: "Your order is being processed", inputKind: "image" });
+  const invoice = await make({ supplier: "Apple" });
+  await runMatcher(E, { fa, rate: async () => 1, notify: vi.fn(async () => {}), now: () => NOW, read: vi.fn() as never, convert: async (_e, x) => x });
+  for (const r of [order, invoice]) expect((await get(r.id)).state).toBe("needs_choice");
+  const moved = await listFiles(env.DB, order.id);
+
+  const res = await call(`/api/receipts/${order.id}/merge`, { method: "POST", json: { into: invoice.id } });
+  expect(res.status).toBe(200);
+  expect(((await res.json()) as { receipt: { id: string; state: string } }).receipt).toMatchObject({ id: invoice.id, state: "filed" });
+  expect(await getReceipt(env.DB, order.id)).toBeNull();
+  expect(await listEvents(env.DB, order.id)).toEqual([]);
+  expect((await listFiles(env.DB, invoice.id)).map((x) => x.id)).toEqual(expect.arrayContaining(moved.map((x) => x.id)));
+  expect(await get(invoice.id)).toMatchObject({ pinnedLine: line(1).url, attachmentUrls: [expect.any(String), expect.any(String)] });
+  expect(f.attached).toEqual([`${BASE}/bank_transaction_explanations/1`]); // one attach, carrying both files
+  const history = (await json<ReceiptResponse>(`/api/receipts/${invoice.id}`)).events.map((e) => e.message).join("\n");
+  expect(history).toContain(`Merged in 1 file(s) from Your order is being processed (receipt ${order.id}`);
+});
+
+it("names the receipts that fit the same bank line, so the UI can offer to merge them", async () => {
+  const { json, call } = setup();
+  const invoice = await make({ state: "needs_choice", supplier: "Apple", totalMinor: 7900 });
+  const order = await make({ state: "needs_choice", supplier: null, subject: "Fwd: RE: Your order is being processed", totalMinor: 7900 }); // titled without the forwarding prefixes
+  const filed = await make({ state: "filed" });
+  await updateReceipt(env.DB, invoice.id, { rivals: [order.id] });
+  await updateReceipt(env.DB, order.id, { rivals: [invoice.id] });
+  await updateReceipt(env.DB, filed.id, { rivals: [invoice.id] }); // a filed receipt cannot merge
+  const byId = async () => Object.fromEntries((await json<ListResponse>("/api/receipts")).receipts.map((r) => [r.id, r.sameLine]));
+  expect(await byId()).toEqual({
+    [invoice.id]: [{ id: order.id, title: "Your order is being processed" }],
+    [order.id]: [{ id: invoice.id, title: "Apple" }],
+    [filed.id]: [],
+  });
+  const asked = (await json<ReceiptResponse>(`/api/receipts/${order.id}`)).receipt;
+  expect(asked.sameLine).toEqual([{ id: invoice.id, title: "Apple" }]);
+  // one question, two answers: merge is the guided one, choosing a bank line the other
+  expect(asked).toMatchObject({ primary: { action: "merge", label: "Yes, merge" }, matchLabel: "No, pick a line" });
+  // once merged, the receipt that is left names no one: the other is gone
+  expect((await call(`/api/receipts/${order.id}/merge`, { method: "POST", json: { into: invoice.id } })).status).toBe(200);
+  expect((await json<ReceiptResponse>(`/api/receipts/${invoice.id}`)).receipt).toMatchObject({ sameLine: [], matchLabel: "Match by hand" });
+  expect((await byId())[invoice.id]).toEqual([]);
+});
+
+it("lists the receipts a receipt can merge into, same amount first", async () => {
+  const { json } = setup();
+  const r = await make({ state: "needs_choice" });
+  const other = await make({ totalMinor: 999, supplier: "Other" });
+  const same = await make({ state: "could_not_read", supplier: "Same" });
+  for (const state of ["filed", "duplicate", "reading"] as const) await make({ state });
+  const { receipt, targets } = await json<MergeResponse>(`/api/receipts/${r.id}/merge`);
+  expect(receipt.id).toBe(r.id);
+  expect(targets.map((t) => [t.id, t.sameAmount])).toEqual([[same.id, true], [other.id, false]]);
+});
+
+it("refuses a merge that could lose files or file twice, and changes nothing", async () => {
+  const { call, calls } = setup();
+  const r = await make();
+  const ok = await make();
+  const post = (id: string, into: unknown) => call(`/api/receipts/${id}/merge`, { method: "POST", json: { into } });
+  expect((await post(r.id, r.id)).status).toBe(400); // itself
+  expect((await post(r.id, "no-such-id")).status).toBe(400);
+  expect((await post(r.id, 42)).status).toBe(400);
+  for (const state of ["filed", "duplicate", "reading"] as const) expect((await post(r.id, (await make({ state })).id)).status, state).toBe(409);
+  const bodyOnly = await make({ state: "could_not_read", reason: "no_attachment" }, 0);
+  expect((await post(bodyOnly.id, ok.id)).status).toBe(400); // nothing to move; its body would be lost
+  // A held attach claim (an attach in progress, or an unconfirmed one) on either side stops it.
+  await env.DB.prepare("UPDATE receipts SET attach_claimed_at = ? WHERE id = ?").bind(NOW.toISOString(), ok.id).run();
+  expect((await post(r.id, ok.id)).status).toBe(409);
+  expect((await post(ok.id, r.id)).status).toBe(409);
+  expect(await listFiles(env.DB, r.id)).toHaveLength(1);
+  expect(await listFiles(env.DB, ok.id)).toHaveLength(1);
+  expect((await get(r.id)).state).toBe("waiting_payment");
+  expect(calls).toEqual([]);
 });
 
 it("retry keeps a manual pin and clears an auto pin", async () => {

@@ -203,17 +203,36 @@ it("runs for one receipt when given its id", async () => {
   expect(f.attachCalls).toHaveLength(1);
 });
 
-it("pins neither of two same-amount receipts that fit one line", async () => {
-  const older = await make({ receiptDate: "2026-11-12" });
-  const newer = await make({ receiptDate: "2026-11-13" });
+it("pins neither of two same-amount receipts that fit one line, and names the other in each one's history", async () => {
+  const older = await make({ receiptDate: "2026-11-12", supplier: "Older Co" });
+  const newer = await make({ receiptDate: "2026-11-13", supplier: "Newer Co" });
   const { f, deps, notify } = fakes([line(1)]);
   await runMatcher(E, deps);
   for (const r of [older, newer]) {
     expect(await get(r.id)).toMatchObject({ state: "needs_choice", pinnedLine: null });
     expect((await listEvents(env.DB, r.id)).map((e) => e.message).join("\n")).toContain("Another receipt also fits this bank line");
   }
+  expect((await get(older.id)).rivals).toEqual([newer.id]);
+  expect((await get(newer.id)).rivals).toEqual([older.id]);
+  const history = async (id: string) => (await listEvents(env.DB, id)).map((e) => e.message).join("\n");
+  expect(await history(older.id)).toContain(`${line(1).url}): Newer Co.`);
+  expect(await history(newer.id)).toContain(`${line(1).url}): Older Co.`);
   expect(f.attachCalls).toHaveLength(0);
   expect(notify.mock.calls.filter((c: any[]) => c[1] === "needs_choice")).toHaveLength(2);
+});
+
+// Issue #4: the pair was already waiting for a choice before rivals existed; the next run must still record them.
+it("records rivals on receipts already waiting for a choice, and clears them once the line is no longer shared", async () => {
+  const a = await make({ state: "needs_choice" });
+  const b = await make({ state: "needs_choice" });
+  const { f, deps } = fakes([line(1)]);
+  await runMatcher(E, deps);
+  expect(await get(a.id)).toMatchObject({ state: "needs_choice", rivals: [b.id] });
+  expect(await get(b.id)).toMatchObject({ state: "needs_choice", rivals: [a.id] });
+  await env.DB.prepare("DELETE FROM receipts WHERE id = ?").bind(b.id).run();
+  await runMatcher(E, deps);
+  expect(await get(a.id)).toMatchObject({ state: "filed", rivals: [] });
+  expect(f.attachCalls).toHaveLength(1);
 });
 
 it("files two same-amount receipts when each fits only its own line", async () => {
