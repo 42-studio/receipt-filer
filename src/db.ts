@@ -91,13 +91,13 @@ export async function updateReceipt(db: D1Database, id: string, patch: Partial<R
 }
 
 export async function deleteReceipt(db: D1Database, id: string): Promise<StoredFile[]> {
-  const files = await listFiles(db, id);
-  await db.batch([
-    db.prepare("DELETE FROM files WHERE receipt_id = ?").bind(id),
+  // The files come from the delete itself: a list read first could name files a merge has since moved to another receipt.
+  const [files] = await db.batch<Row>([
+    db.prepare("DELETE FROM files WHERE receipt_id = ? RETURNING *").bind(id),
     db.prepare("DELETE FROM events WHERE receipt_id = ?").bind(id),
     db.prepare("DELETE FROM receipts WHERE id = ?").bind(id),
   ]);
-  return files;
+  return files.results.map(fileFromRow);
 }
 
 /**
