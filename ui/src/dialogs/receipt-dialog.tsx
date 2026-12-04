@@ -24,7 +24,8 @@ export function ReceiptDialog() {
     <Dialog open onOpenChange={(open) => { if (!open) nav.close(); }}>
       <DialogContent className="max-h-[92svh] gap-0 overflow-y-auto p-0 sm:max-w-5xl">
         <DialogHeader className="flex-row flex-wrap items-start gap-3 border-b p-4 pr-12 text-left">
-          <div className="min-w-0 flex-1 space-y-1.5">
+          {/* a 12rem basis makes the buttons wrap below the title on a phone instead of squeezing it to one letter a line */}
+          <div className="min-w-0 flex-[1_1_12rem] space-y-1.5">
             <DialogTitle className="text-lg break-words">{r?.title ?? (error ? "Receipt" : <Skeleton className="h-6 w-48" />)}</DialogTitle>
             <DialogDescription asChild>
               <div className="flex flex-wrap items-center gap-2">
