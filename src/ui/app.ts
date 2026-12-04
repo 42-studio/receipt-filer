@@ -71,7 +71,7 @@ const money = (minor: number | null, currency: string | null) => {
 const receiptDay = (r: Receipt) => r.receiptDate ?? r.emailDate?.slice(0, 10) ?? r.receivedAt.slice(0, 10);
 
 // "Fwd: Re: Your order" names the receipt "Your order": the forwarding prefixes say nothing about it.
-const titleOf = (r: Receipt) => r.supplier || r.subject?.replace(/^(?:\s*(?:fwd?|fw|re)\s*:)+\s*/i, "") || r.subject || "(no subject)";
+const titleOf = (r: Receipt) => (r.supplier && r.item ? `${r.supplier}: ${r.item}` : r.supplier) || r.subject?.replace(/^(?:\s*(?:fwd?|fw|re)\s*:)+\s*/i, "") || r.subject || "(no subject)";
 /** The rivals still open and mergeable, looked up in `pool`; none once this receipt itself cannot merge. */
 const sameLineOf = (r: Receipt, pool: Receipt[]): ReceiptRow["sameLine"] =>
   !ACTIONS[r.state].includes("merge") ? [] : pool
@@ -101,7 +101,7 @@ const fileInfos = (r: Receipt, files: StoredFile[]): FileInfo[] => {
     preview: filed ? null : f.contentType === "application/pdf" ? "pdf" : f.contentType.startsWith("image/") && !f.contentType.includes("hei") ? "image" : null,
   }));
 };
-const emailInfo = (r: Receipt): EmailInfo => ({ from: r.sender, subject: r.subject, date: r.emailDate, bodyUrl: r.body ? `/api/receipts/${r.id}/body` : null });
+const emailInfo = (r: Receipt): EmailInfo => ({ from: r.sender, subject: r.subject, date: r.emailDate, bodyUrl: r.body ? `/api/receipts/${r.id}/body` : null, bodyIsHtml: r.bodyIsHtml });
 // The email body is untrusted: no script, no same origin, no network (remote images stay blank), framed only by this app.
 const BODY_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-ancestors 'self'";
 
@@ -282,7 +282,7 @@ export function createApp(partial: Partial<AppDeps> = {}) {
     if (r instanceof Response) return r;
     if (r.pinnedBy === "auto") await unpin(c.env.DB, r.id); // a manual pin stays
     if (r.state === "failed") await releaseClaim(c.env.DB, r.id); // an unconfirmed attach keeps it held; Josh has checked FreeAgent
-    await updateReceipt(c.env.DB, r.id, { state: "reading", reason: null, supplier: null, totalMinor: null, currency: null, receiptDate: null, confidence: null, inputKind: null });
+    await updateReceipt(c.env.DB, r.id, { state: "reading", reason: null, supplier: null, item: null, totalMinor: null, currency: null, receiptDate: null, confidence: null, inputKind: null });
     await addEvent(c.env.DB, r.id, "Retry requested");
     await d.read(c.env, r.id);
     await d.runMatcher(c.env, r.id);

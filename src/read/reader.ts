@@ -6,7 +6,7 @@ import { toCurrency } from "./currency";
 import fields from "./fields.json";
 import { embeddedJpegs, splitJoinedBlocks } from "./pdf";
 
-export interface Reading { totalMinor: number; confidence: number; date: string | null; supplier: string | null; currency: string; inputKind: "text" | "image"; }
+export interface Reading { totalMinor: number; confidence: number; date: string | null; supplier: string | null; item: string | null; currency: string; inputKind: "text" | "image"; }
 export type ReadOutcome = { ok: true; reading: Reading } | { ok: false; reason: "no_total" | "zero_total" | "unreadable_file" } | { ok: false; retry: true; error: string };
 type ReaderEnv = Pick<Env, "AI" | "IMAGES" | "FILES" | "DB" | "CLAIRIC_MODEL">;
 type Email = { subject: string; body: string; bodyIsHtml: boolean; emailDate: string | null };
@@ -75,6 +75,7 @@ export async function readInput(env: ReaderEnv, email: Email, files: InFile[]): 
     const totalMinor = Math.round(total * 100);
     if (totalMinor === 0) return { ok: false, reason: "zero_total" };
     const str = (k: string) => (typeof a[k]?.value === "string" ? (a[k].value as string) : null);
+    const item = a.item_count?.value === 1 ? str("item")?.trim().slice(0, 60) || null : null; // several items: one would mislead
     return {
       ok: true,
       reading: {
@@ -82,6 +83,7 @@ export async function readInput(env: ReaderEnv, email: Email, files: InFile[]): 
         confidence: a.total.confidence ?? 0,
         date: chooseDate({ inputKind, typed: str("date"), written: str("date_text"), emailDate: email.emailDate }),
         supplier: inputKind === "image" ? null : str("supplier"),
+        item: inputKind === "image" ? null : item,
         currency: toCurrency(str("currency")),
         inputKind,
       },
@@ -120,7 +122,7 @@ export async function readReceipt(env: ReaderEnv & NotifyEnv, receiptId: string,
   }
   const { reading: x } = out;
   await updateReceipt(env.DB, receiptId, {
-    state: "waiting_payment", reason: null, supplier: x.supplier, totalMinor: x.totalMinor, currency: x.currency,
+    state: "waiting_payment", reason: null, supplier: x.supplier, item: x.item, totalMinor: x.totalMinor, currency: x.currency,
     receiptDate: x.date, confidence: x.confidence, inputKind: x.inputKind,
   });
   await addEvent(env.DB, receiptId, `Read ${x.currency} ${(x.totalMinor / 100).toFixed(2)} (${x.inputKind}, confidence ${x.confidence.toFixed(2)})`);
