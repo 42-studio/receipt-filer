@@ -165,6 +165,8 @@ it("lists open receipts before filed ones with their actions", async () => {
   const open = await make({ state: "waiting_payment", supplier: "Open Co" });
   const { receipts } = await json<ListResponse>("/api/receipts");
   expect(receipts.map((r) => r.title)).toEqual(["Open Co", "Filed Co"]);
+  await updateReceipt(env.DB, open.id, { item: "Monthly subscription" });
+  expect((await json<ListResponse>("/api/receipts")).receipts[0].title).toBe("Open Co: Monthly subscription");
   expect(receipts[1]).toMatchObject({ id: filed.id, actions: ["delete"], stateLabel: "Filed", tone: "ok" });
   expect(receipts[0]).toMatchObject({ id: open.id, actions: ["match", "retry", "merge", "delete"], amount: "GBP 24.00", stateLabel: "Waiting for payment" });
   expect(receipts[0]).toMatchObject({ totalMinor: 2400, currency: "GBP", filedAt: null, pinnedBy: null, duplicateOf: null });
@@ -221,7 +223,7 @@ it("returns receipt details with fields, history and file links", async () => {
   const body = await json<ReceiptResponse>(`/api/receipts/${r.id}`);
   expect(body.receipt).toMatchObject({ supplier: "Acme", amount: "GBP 24.00", confidence: "0.90 (text)", pinnedLine: line(1).url, pinnedBy: "manual", filed: false });
   expect(body.events.map((e) => e.message)).toContain("Read GBP 24.00");
-  expect(body.email).toEqual({ from: "shop@example.com", subject: "Your receipt", date: "2026-11-13T09:00:00Z", bodyUrl: `/api/receipts/${r.id}/body` });
+  expect(body.email).toEqual({ from: "shop@example.com", subject: "Your receipt", date: "2026-11-13T09:00:00Z", bodyUrl: `/api/receipts/${r.id}/body`, bodyIsHtml: false });
   expect(body.files.map((f) => [f.url, f.preview])).toEqual(files.map((f) => [`/api/receipts/${r.id}/files/${f.id}`, "pdf"]));
   expect((await call("/api/receipts/nope")).status).toBe(404);
 });
@@ -579,13 +581,14 @@ it("the match view carries the receipt's files and email, so it can be read whil
   const [f] = await listFiles(env.DB, r.id);
   const body = await json<MatchResponse>(`/api/receipts/${r.id}/match`);
   expect(body.files.map((x) => [x.url, x.preview])).toEqual([[`/api/receipts/${r.id}/files/${f.id}`, "pdf"]]);
-  expect(body.email).toEqual({ from: "shop@example.com", subject: "Your receipt", date: "2026-11-13T09:00:00Z", bodyUrl: `/api/receipts/${r.id}/body` });
+  expect(body.email).toEqual({ from: "shop@example.com", subject: "Your receipt", date: "2026-11-13T09:00:00Z", bodyUrl: `/api/receipts/${r.id}/body`, bodyIsHtml: false });
 });
 
 it("serves the email body sandboxed: no script, no network, framed only by the app", async () => {
   const { call } = setup();
   const r = await make({ state: "could_not_read" }, 0);
   await updateReceipt(env.DB, r.id, { body: "<p>Total £9.99</p><script>alert(1)</script>", bodyIsHtml: true });
+  expect(((await (await call(`/api/receipts/${r.id}`)).json()) as ReceiptResponse).email.bodyIsHtml).toBe(true); // the UI shrinks an HTML body to fit
   const res = await call(`/api/receipts/${r.id}/body`);
   expect(res.status).toBe(200);
   expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");

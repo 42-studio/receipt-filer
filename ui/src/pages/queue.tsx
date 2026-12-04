@@ -1,5 +1,6 @@
 import type { ListResponse, ReceiptRow } from "@api";
 import { InboxIcon, SearchIcon } from "lucide-react";
+import { useCallback, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { ReceiptActions } from "@/components/receipt-actions";
 import { ErrorAlert, PageTitle, StateBadge, usePageTitle } from "@/components/receipt-bits";
@@ -20,8 +21,26 @@ const VIEWS: { key: string; label: string; keep: (r: ReceiptRow) => boolean }[] 
   { key: "duplicate", label: "Duplicates", keep: (r) => r.stage === "duplicate" },
 ];
 
+/** Fades the edges of a sideways scroller that have more behind them, so a cut-off button reads as "scroll for more". */
+function useEdgeFade() {
+  const [more, setMore] = useState({ left: false, right: false });
+  // a ref callback, not an effect: the scroller unmounts on an error and mounts again after it
+  const ref = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return;
+    const check = () => setMore({ left: el.scrollLeft > 1, right: el.scrollLeft + el.clientWidth < el.scrollWidth - 1 });
+    const ro = new ResizeObserver(check);
+    for (const n of [el, ...el.children]) ro.observe(n); // the buttons widen when the counts load
+    el.addEventListener("scroll", check, { passive: true });
+    return () => { ro.disconnect(); el.removeEventListener("scroll", check); };
+  }, []);
+  const edge = (on: boolean) => (on ? "transparent" : "#000");
+  const mask = `linear-gradient(to right, ${edge(more.left)}, #000 2rem, #000 calc(100% - 2rem), ${edge(more.right)})`;
+  return { ref, style: { maskImage: mask, WebkitMaskImage: mask } };
+}
+
 export function QueuePage() {
   usePageTitle("Queue");
+  const fade = useEdgeFade();
   const { data, error, loading } = useApi<ListResponse>("/api/receipts");
   const nav = useReceiptNav();
   // The view and search live in the URL, so Back returns to the same list.
@@ -42,22 +61,25 @@ export function QueuePage() {
       {!error && (
         <>
           <div className="mb-4 flex flex-wrap items-center gap-3">
-            <div role="group" aria-label="Show" className="inline-flex flex-wrap rounded-lg border bg-background p-0.5">
-              {VIEWS.map((v) => (
-                <button
-                  key={v.key}
-                  type="button"
-                  aria-pressed={view.key === v.key}
-                  onClick={() => set("view", v.key, v.key === "all")}
-                  className={cn(
-                    "inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-sm font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none",
-                    view.key === v.key ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {v.label}
-                  {data && <span className="text-xs tabular-nums text-muted-foreground">{counts[v.key]}</span>}
-                </button>
-              ))}
+            {/* the border sits outside the scroller, so the fade dims the buttons and not the box */}
+            <div role="group" aria-label="Show" className="inline-flex max-w-full rounded-lg border bg-background p-0.5">
+              <div ref={fade.ref} style={fade.style} className="flex overflow-x-auto [scrollbar-width:none]">
+                {VIEWS.map((v) => (
+                  <button
+                    key={v.key}
+                    type="button"
+                    aria-pressed={view.key === v.key}
+                    onClick={() => set("view", v.key, v.key === "all")}
+                    className={cn(
+                      "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-3 text-sm whitespace-nowrap font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none",
+                      view.key === v.key ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {v.label}
+                    {data && <span className="text-xs tabular-nums text-muted-foreground">{counts[v.key]}</span>}
+                  </button>
+                ))}
+              </div>
             </div>
             <div className="relative ml-auto w-full sm:w-64">
               <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />

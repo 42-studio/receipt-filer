@@ -2,7 +2,7 @@ export type State = "reading" | "could_not_read" | "duplicate" | "waiting_paymen
 export type Reason = "no_attachment" | "file_too_large" | "unreadable_file" | "no_total" | "zero_total" | (string & {}); // string: a FreeAgent error for "failed"
 export interface Receipt {
   id: string; messageId: string | null; receivedAt: string; emailDate: string | null; sender: string | null; subject: string | null; body: string | null; bodyIsHtml: boolean;
-  state: State; reason: Reason | null; supplier: string | null; totalMinor: number | null; currency: string | null; receiptDate: string | null;
+  state: State; reason: Reason | null; supplier: string | null; item: string | null; totalMinor: number | null; currency: string | null; receiptDate: string | null;
   confidence: number | null; inputKind: "text" | "image" | null; pinnedLine: string | null; pinnedBy: "auto" | "manual" | null;
   explanationUrl: string | null; attachmentUrls: string[] | null; duplicateOf: string | null; notified: string[]; filedAt: string | null; updatedAt: string;
   rivals: string[]; // ids of open receipts that fit the same single bank line, as of the last matcher run
@@ -14,7 +14,7 @@ type Row = Record<string, unknown>;
 // Receipt field -> column. JSON/boolean columns are converted in toColumn/fromRow.
 const COLS: Record<keyof Receipt, string> = {
   id: "id", messageId: "message_id", receivedAt: "received_at", emailDate: "email_date", sender: "sender", subject: "subject", body: "body",
-  bodyIsHtml: "body_is_html", state: "state", reason: "reason", supplier: "supplier", totalMinor: "total_minor", currency: "currency",
+  bodyIsHtml: "body_is_html", state: "state", reason: "reason", supplier: "supplier", item: "item", totalMinor: "total_minor", currency: "currency",
   receiptDate: "receipt_date", confidence: "confidence", inputKind: "input_kind", pinnedLine: "pinned_line", pinnedBy: "pinned_by",
   explanationUrl: "explanation_url", attachmentUrls: "attachment_urls", duplicateOf: "duplicate_of", notified: "notified", filedAt: "filed_at", updatedAt: "updated_at", rivals: "rivals",
 };

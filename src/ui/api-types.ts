@@ -45,7 +45,7 @@ export interface MatchLine { url: string; datedOn: string; amount: string; descr
 export interface ListResponse { receipts: ReceiptRow[] }
 export interface ReceiptResponse { receipt: ReceiptDetail; files: FileInfo[]; events: EventInfo[]; email: EmailInfo }
 /** The email as it arrived; bodyUrl serves its body (sandboxed), null once filing removed it. */
-export interface EmailInfo { from: string | null; subject: string | null; date: string | null; bodyUrl: string | null }
+export interface EmailInfo { from: string | null; subject: string | null; date: string | null; bodyUrl: string | null; bodyIsHtml: boolean }
 export interface MatchResponse { receipt: ReceiptRow; receiptDay: string; windowDays: number; lines: MatchLine[]; files: FileInfo[]; email: EmailInfo }
 /** The receipts `receipt` can merge into; `sameAmount` marks the likely same purchase, listed first. */
 export interface MergeResponse { receipt: ReceiptRow; targets: (ReceiptRow & { sameAmount: boolean })[] }

@@ -3,5 +3,7 @@
   "date": { "type": "date", "instructions": "The date of the receipt, invoice or payment. If only a due date is shown, use the due date. If a numeric date is ambiguous, read it as day/month/year." },
   "date_text": { "type": "text", "instructions": "The date of the receipt, invoice or payment, copied exactly as it is written." },
   "supplier": { "type": "text", "instructions": "The name of the business that issued the receipt or invoice." },
-  "currency": { "type": "text", "instructions": "The currency symbol or code written next to the total, for example £, $, US$, €, GBP, USD or EUR." }
+  "currency": { "type": "text", "instructions": "The currency symbol or code written next to the total, for example £, $, US$, €, GBP, USD or EUR." },
+  "item_count": { "type": "number", "decimals": 0, "instructions": "How many different products or services are listed as line items. Count the lines, not their quantities. Do not count tax, delivery, discounts, fees or tips." },
+  "item": { "type": "text", "instructions": "A short description of the first product or service listed, in a few words, for example Monthly subscription or Brass desk lamp. Not the business name." }
 }
