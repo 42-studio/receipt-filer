@@ -400,6 +400,30 @@ it("merge moves the files onto the other receipt, deletes the merged one, and fi
   expect(history).toContain(`Merged in 1 file(s) from Your order is being processed (receipt ${order.id}`);
 });
 
+it("names the receipts that fit the same bank line, so the UI can offer to merge them", async () => {
+  const { json, call } = setup();
+  const invoice = await make({ state: "needs_choice", supplier: "Apple", totalMinor: 7900 });
+  const order = await make({ state: "needs_choice", supplier: null, subject: "Fwd: RE: Your order is being processed", totalMinor: 7900 }); // titled without the forwarding prefixes
+  const filed = await make({ state: "filed" });
+  await updateReceipt(env.DB, invoice.id, { rivals: [order.id] });
+  await updateReceipt(env.DB, order.id, { rivals: [invoice.id] });
+  await updateReceipt(env.DB, filed.id, { rivals: [invoice.id] }); // a filed receipt cannot merge
+  const byId = async () => Object.fromEntries((await json<ListResponse>("/api/receipts")).receipts.map((r) => [r.id, r.sameLine]));
+  expect(await byId()).toEqual({
+    [invoice.id]: [{ id: order.id, title: "Your order is being processed" }],
+    [order.id]: [{ id: invoice.id, title: "Apple" }],
+    [filed.id]: [],
+  });
+  const asked = (await json<ReceiptResponse>(`/api/receipts/${order.id}`)).receipt;
+  expect(asked.sameLine).toEqual([{ id: invoice.id, title: "Apple" }]);
+  // one question, two answers: merge is the guided one, choosing a bank line the other
+  expect(asked).toMatchObject({ primary: { action: "merge", label: "Yes, merge" }, matchLabel: "No, pick a line" });
+  // once merged, the receipt that is left names no one: the other is gone
+  expect((await call(`/api/receipts/${order.id}/merge`, { method: "POST", json: { into: invoice.id } })).status).toBe(200);
+  expect((await json<ReceiptResponse>(`/api/receipts/${invoice.id}`)).receipt).toMatchObject({ sameLine: [], matchLabel: "Match by hand" });
+  expect((await byId())[invoice.id]).toEqual([]);
+});
+
 it("lists the receipts a receipt can merge into, same amount first", async () => {
   const { json } = setup();
   const r = await make({ state: "needs_choice" });

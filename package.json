@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "npm run build && wrangler deploy",
+    "deploy": "npm run build && wrangler d1 migrations apply DB --remote && wrangler deploy",
     "types": "wrangler types",
     "typecheck": "tsc --noEmit && npm --prefix ui run typecheck",
     "test": "vitest run",

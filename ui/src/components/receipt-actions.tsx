@@ -1,6 +1,7 @@
 import type { Action, MergeResponse, ReceiptRow } from "@api";
 import { EllipsisIcon, EyeIcon, LinkIcon, Loader2Icon, MergeIcon, RotateCwIcon, Trash2Icon } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import { Link } from "react-router";
 import { toast } from "sonner";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -18,12 +19,16 @@ import { useReceiptNav } from "@/lib/nav";
 
 const ICON: Record<Action, ReactNode> = { match: <LinkIcon aria-hidden />, retry: <RotateCwIcon aria-hidden />, merge: <MergeIcon aria-hidden />, delete: <Trash2Icon aria-hidden /> };
 
-/** Retry and delete with their busy state and the delete confirmation; match opens the match dialog, merge the merge picker. */
+/**
+ * Retry and delete with their busy state and the delete confirmation; match opens the match dialog.
+ * Merge asks to confirm the one receipt on the same bank line (`sameLine`), or opens the merge picker when there is none or several.
+ */
 function useReceiptActions(r: ReceiptRow, onDeleted?: () => void) {
   const nav = useReceiptNav();
   const [busy, setBusy] = useState<Action | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [merging, setMerging] = useState(false);
+  const [mergeTarget, setMergeTarget] = useState<ReceiptRow["sameLine"][number] | null>(null);
 
   const retry = async () => {
     setBusy("retry");
@@ -51,7 +56,17 @@ function useReceiptActions(r: ReceiptRow, onDeleted?: () => void) {
       setBusy(null);
     }
   };
-  const run = (a: Action) => (a === "match" ? nav.open(r.id, true) : a === "retry" ? void retry() : a === "merge" ? setMerging(true) : setConfirming(true));
+  const mergeOne = async () => {
+    setBusy("merge");
+    const ok = await postMerge(r, mergeTarget!.id);
+    setBusy(null);
+    if (ok) {
+      setMergeTarget(null);
+      onDeleted?.();
+    }
+  };
+  const merge = () => (r.sameLine.length === 1 ? setMergeTarget(r.sameLine[0]) : setMerging(true));
+  const run = (a: Action) => (a === "match" ? nav.open(r.id, true) : a === "retry" ? void retry() : a === "merge" ? merge() : setConfirming(true));
 
   const confirm = (
     <AlertDialog open={confirming} onOpenChange={setConfirming}>
@@ -72,8 +87,26 @@ function useReceiptActions(r: ReceiptRow, onDeleted?: () => void) {
       </AlertDialogContent>
     </AlertDialog>
   );
-  const merge = merging && <MergeDialog r={r} onClose={() => setMerging(false)} onMerged={onDeleted} />;
-  return { busy, run, confirm: <>{confirm}{merge}</>, nav };
+  const confirmMerge = (
+    <AlertDialog open={mergeTarget !== null} onOpenChange={(open) => { if (!open && busy !== "merge") setMergeTarget(null); }}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Merge these receipts?</AlertDialogTitle>
+          <AlertDialogDescription>
+            The files of <Name>{r.title}</Name> move to <Name>{mergeTarget?.title}</Name> and go on its bank line. Then <Name>{r.title}</Name> is deleted.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={busy === "merge"}>Cancel</AlertDialogCancel>
+          <AlertDialogAction onClick={(e) => { e.preventDefault(); void mergeOne(); }} disabled={busy === "merge"}>
+            {busy === "merge" && <Loader2Icon className="animate-spin" aria-hidden />}Merge receipts
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+  const picker = merging && <MergeDialog r={r} onClose={() => setMerging(false)} onMerged={onDeleted} />;
+  return { busy, run, confirm: <>{confirm}{confirmMerge}{picker}</>, nav };
 }
 
 /**
@@ -85,7 +118,22 @@ export function ReceiptActions({ r, inDetails = false, size = "sm" }: { r: Recei
   const { busy, run, confirm } = useReceiptActions(r, inDetails ? nav.closeAll : undefined);
   // which action is the guided one, and what it is called, come from the API (src/ui/app.ts)
   const primary = r.primary && r.actions.includes(r.primary.action) ? r.primary : null;
-  const others = r.actions.filter((a) => a !== primary?.action);
+  // A same-purchase question has two answers, both on show: merge (the primary) or choose a bank line.
+  const second = r.sameLine.length && primary?.action === "merge" && r.actions.includes("match") ? "match" : null;
+  const others = r.actions.filter((a) => a !== primary?.action && a !== second);
+
+  // On a card the question's two answers are the only choices, as equal halves; details and delete stay one click away (the title).
+  if (second && !inDetails) {
+    return (
+      <div className="grid grid-cols-2 gap-2">
+        <Button size={size} className="w-full" onClick={() => run("merge")} disabled={busy !== null}>
+          {busy === "merge" && <Loader2Icon className="animate-spin" aria-hidden />}{primary!.label}
+        </Button>
+        <Button size={size} variant="outline" className="w-full" onClick={() => run("match")} disabled={busy !== null}>{r.matchLabel}</Button>
+        {confirm}
+      </div>
+    );
+  }
 
   return (
     <div className="flex shrink-0 items-center gap-1">
@@ -99,6 +147,11 @@ export function ReceiptActions({ r, inDetails = false, size = "sm" }: { r: Recei
         >
           {busy === primary.action ? <Loader2Icon className="animate-spin" aria-hidden /> : ICON[primary.action]}
           {primary.label}
+        </Button>
+      )}
+      {second && (
+        <Button size={size} variant="outline" onClick={() => run("match")} disabled={busy !== null}>
+          {ICON.match}{r.matchLabel}
         </Button>
       )}
       <DropdownMenu>
@@ -131,16 +184,10 @@ function MergeDialog({ r, onClose, onMerged }: { r: ReceiptRow; onClose: () => v
   const [busy, setBusy] = useState<string | null>(null);
   const merge = async (into: MergeResponse["targets"][number]) => {
     setBusy(into.id);
-    try {
-      const { receipt } = await api<{ receipt: ReceiptRow }>(`/api/receipts/${r.id}/merge`, { method: "POST", json: { into: into.id } });
-      toast.success(`Merged ${r.title} into ${receipt.title}: ${receipt.stateLabel.toLowerCase()}`);
+    if (await postMerge(r, into.id)) {
       onClose();
       onMerged?.();
-      notifyChanged();
-    } catch (e) {
-      toast.error((e as ApiError).message);
-      setBusy(null);
-    }
+    } else setBusy(null);
   };
 
   return (
@@ -185,5 +232,41 @@ function MergeDialog({ r, onClose, onMerged }: { r: ReceiptRow; onClose: () => v
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** A receipt's name inside a sentence: in the text colour and bold, so it stands out from the words around it. */
+const Name = ({ children }: { children: ReactNode }) => <span className="font-semibold break-words text-foreground">{children}</span>;
+
+/** Merges `r` into the receipt `into`; shows the outcome as a toast and returns whether it worked. */
+async function postMerge(r: ReceiptRow, into: string): Promise<boolean> {
+  try {
+    const { receipt } = await api<{ receipt: ReceiptRow }>(`/api/receipts/${r.id}/merge`, { method: "POST", json: { into } });
+    toast.success(`Merged ${r.title} into ${receipt.title}: ${receipt.stateLabel.toLowerCase()}`);
+    notifyChanged();
+    return true;
+  } catch (e) {
+    toast.error((e as ApiError).message);
+    return false;
+  }
+}
+
+/**
+ * The question a receipt on the same bank line as another asks, on a panel one tone step from the card.
+ * `children` are its answers (ReceiptActions); without them (the details dialog) the answers are in the header.
+ */
+export function SameLineQuestion({ r, children }: { r: ReceiptRow; children?: ReactNode }) {
+  const nav = useReceiptNav();
+  if (!r.sameLine.length) return null;
+  return (
+    <section aria-label="Same purchase?" className="space-y-3 rounded-lg bg-muted/60 p-4">
+      <div className="space-y-1">
+        <h4 className="text-base font-semibold">Same purchase?</h4>
+        <p className="text-sm text-muted-foreground">
+          {r.sameLine.map((o, i) => <span key={o.id}>{i > 0 && " or "}<Link {...nav.link(o.id)} className="underline underline-offset-4 hover:text-foreground/80"><Name>{o.title}</Name></Link></span>)} {r.sameLine.length > 1 ? "fit" : "fits"} the same bank line.
+        </p>
+      </div>
+      {children}
+    </section>
   );
 }

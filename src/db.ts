@@ -5,6 +5,7 @@ export interface Receipt {
   state: State; reason: Reason | null; supplier: string | null; totalMinor: number | null; currency: string | null; receiptDate: string | null;
   confidence: number | null; inputKind: "text" | "image" | null; pinnedLine: string | null; pinnedBy: "auto" | "manual" | null;
   explanationUrl: string | null; attachmentUrls: string[] | null; duplicateOf: string | null; notified: string[]; filedAt: string | null; updatedAt: string;
+  rivals: string[]; // ids of open receipts that fit the same single bank line, as of the last matcher run
 }
 export interface StoredFile { id: string; receiptId: string; r2Key: string; filename: string; contentType: string; size: number; sha256: string }
 
@@ -15,13 +16,13 @@ const COLS: Record<keyof Receipt, string> = {
   id: "id", messageId: "message_id", receivedAt: "received_at", emailDate: "email_date", sender: "sender", subject: "subject", body: "body",
   bodyIsHtml: "body_is_html", state: "state", reason: "reason", supplier: "supplier", totalMinor: "total_minor", currency: "currency",
   receiptDate: "receipt_date", confidence: "confidence", inputKind: "input_kind", pinnedLine: "pinned_line", pinnedBy: "pinned_by",
-  explanationUrl: "explanation_url", attachmentUrls: "attachment_urls", duplicateOf: "duplicate_of", notified: "notified", filedAt: "filed_at", updatedAt: "updated_at",
+  explanationUrl: "explanation_url", attachmentUrls: "attachment_urls", duplicateOf: "duplicate_of", notified: "notified", filedAt: "filed_at", updatedAt: "updated_at", rivals: "rivals",
 };
 
 function toColumn(key: keyof Receipt, v: unknown): unknown {
   if (v === undefined) return null;
   if (key === "bodyIsHtml") return v ? 1 : 0;
-  if (key === "attachmentUrls" || key === "notified") return v === null ? null : JSON.stringify(v);
+  if (key === "attachmentUrls" || key === "notified" || key === "rivals") return v === null ? null : JSON.stringify(v);
   return v;
 }
 
@@ -31,6 +32,7 @@ function fromRow(r: Row): Receipt {
   o.bodyIsHtml = r.body_is_html === 1;
   o.attachmentUrls = r.attachment_urls == null ? null : JSON.parse(r.attachment_urls as string);
   o.notified = JSON.parse((r.notified as string) ?? "[]");
+  o.rivals = JSON.parse((r.rivals as string) ?? "[]");
   return o as unknown as Receipt;
 }
 

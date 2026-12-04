@@ -25,6 +25,8 @@ export interface ReceiptRow {
   currency: string | null;
   filedAt: string | null; // ISO time it was attached in FreeAgent
   pinnedBy: "auto" | "manual" | null;
+  /** Other receipts that fit this one's only bank line, so maybe the same purchase; the UI offers to merge. Filled on list and detail responses. */
+  sameLine: { id: string; title: string }[];
 }
 
 export interface ReceiptDetail extends ReceiptRow {

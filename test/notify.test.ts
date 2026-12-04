@@ -61,6 +61,16 @@ it("names the receipt and links to it, without the email body", async () => {
   await notify(e, "could_not_read", { ...named, supplier: "Saltmarsh" });
   expect((send.mock.calls[1] as any)[0].subject).toContain("Saltmarsh");
 });
+it("asks whether two receipts on one bank transaction are the same purchase", async () => {
+  const { e, send } = fakeEnv();
+  const r = await make({ state: "needs_choice", reason: null });
+  await notify(e, "needs_choice", { ...r, supplier: "Apple", rivals: ["other"] });
+  expect((send.mock.calls[0] as any)[0]).toMatchObject({ subject: "Receipt filer: Same purchase? - Apple", text: expect.stringContaining("merge them") });
+  const plain = await make({ state: "needs_choice", reason: null });
+  await notify(e, "needs_choice", plain);
+  expect((send.mock.calls[1] as any)[0].subject).toContain("Choose a match");
+});
+
 it("never throws and does not mark the kind sent when the send fails", async () => {
   const { e, send } = fakeEnv(vi.fn(async () => { throw new Error("down"); }));
   const err = vi.spyOn(console, "error").mockImplementation(() => {});

@@ -70,16 +70,26 @@ const money = (minor: number | null, currency: string | null) => {
 };
 const receiptDay = (r: Receipt) => r.receiptDate ?? r.emailDate?.slice(0, 10) ?? r.receivedAt.slice(0, 10);
 
-const row = (r: Receipt): ReceiptRow => ({
-  id: r.id, title: r.supplier || r.subject || "(no subject)", subject: r.subject, supplier: r.supplier,
+// "Fwd: Re: Your order" names the receipt "Your order": the forwarding prefixes say nothing about it.
+const titleOf = (r: Receipt) => r.supplier || r.subject?.replace(/^(?:\s*(?:fwd?|fw|re)\s*:)+\s*/i, "") || r.subject || "(no subject)";
+/** The rivals still open and mergeable, looked up in `pool`; none once this receipt itself cannot merge. */
+const sameLineOf = (r: Receipt, pool: Receipt[]): ReceiptRow["sameLine"] =>
+  !ACTIONS[r.state].includes("merge") ? [] : pool
+    .filter((o) => r.rivals.includes(o.id) && ACTIONS[o.state].includes("merge"))
+    .map((o) => ({ id: o.id, title: titleOf(o) }));
+
+const row = (r: Receipt, sameLine: ReceiptRow["sameLine"] = []): ReceiptRow => ({
+  id: r.id, title: titleOf(r), subject: r.subject, supplier: r.supplier,
   amount: money(r.totalMinor, r.currency), received: r.receivedAt.slice(0, 10),
   state: r.state, stateLabel: STATE_LABEL[r.state], tone: STATE_TONE[r.state], stage: STAGE[r.state],
-  reason: r.reason ? (REASON_LABEL[r.reason] ?? r.reason) : null, actions: ACTIONS[r.state], primary: PRIMARY[r.state] ?? null,
-  matchLabel: r.state === "waiting_explanation" ? "Change bank line" : "Match by hand", duplicateOf: r.duplicateOf,
-  totalMinor: r.totalMinor, currency: r.currency, filedAt: r.filedAt, pinnedBy: r.pinnedBy,
+  reason: r.reason ? (REASON_LABEL[r.reason] ?? r.reason) : null, actions: ACTIONS[r.state],
+  // Another receipt on the same bank line makes it one question, "same purchase?", with these two answers.
+  primary: sameLine.length ? { action: "merge", label: "Yes, merge" } : (PRIMARY[r.state] ?? null),
+  matchLabel: sameLine.length ? "No, pick a line" : r.state === "waiting_explanation" ? "Change bank line" : "Match by hand", duplicateOf: r.duplicateOf,
+  totalMinor: r.totalMinor, currency: r.currency, filedAt: r.filedAt, pinnedBy: r.pinnedBy, sameLine,
 });
-const detail = (r: Receipt): ReceiptDetail => ({
-  ...row(r), receiptDate: r.receiptDate, confidence: r.confidence === null ? null : `${r.confidence.toFixed(2)} (${r.inputKind ?? "?"})`,
+const detail = (r: Receipt, sameLine: ReceiptRow["sameLine"] = []): ReceiptDetail => ({
+  ...row(r, sameLine), receiptDate: r.receiptDate, confidence: r.confidence === null ? null : `${r.confidence.toFixed(2)} (${r.inputKind ?? "?"})`,
   sender: r.sender, pinnedLine: r.pinnedLine, filed: r.state === "filed",
 });
 
@@ -149,7 +159,10 @@ export function createApp(partial: Partial<AppDeps> = {}) {
 
   app.get("/health", (c) => c.text("ok"));
 
-  app.get("/api/receipts", async (c) => c.json({ receipts: (await listReceipts(c.env.DB)).map(row) } satisfies ListResponse));
+  app.get("/api/receipts", async (c) => {
+    const all = await listReceipts(c.env.DB);
+    return c.json({ receipts: all.map((r) => row(r, sameLineOf(r, all))) } satisfies ListResponse);
+  });
 
   app.get("/api/settings", async (c) =>
     c.json({ forwardAddress: c.env.FORWARD_ADDRESS || null, connected: await d.fa.isConnected(c.env), baseUrl: c.env.FREEAGENT_BASE_URL } satisfies SettingsResponse));
@@ -191,7 +204,8 @@ export function createApp(partial: Partial<AppDeps> = {}) {
   app.get("/api/receipts/:id", async (c) => {
     const r = await getReceipt(c.env.DB, c.req.param("id"));
     if (!r) return fail(c, 404, "No such receipt.");
-    return c.json({ receipt: detail(r), files: fileInfos(r, await listFiles(c.env.DB, r.id)), events: await listEvents(c.env.DB, r.id), email: emailInfo(r) } satisfies ReceiptResponse);
+    const rivals = (await Promise.all(r.rivals.map((id) => getReceipt(c.env.DB, id)))).filter((o) => o !== null);
+    return c.json({ receipt: detail(r, sameLineOf(r, rivals)), files: fileInfos(r, await listFiles(c.env.DB, r.id)), events: await listEvents(c.env.DB, r.id), email: emailInfo(r) } satisfies ReceiptResponse);
   });
 
   app.get("/api/receipts/:id/body", async (c) => {

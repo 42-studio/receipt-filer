@@ -96,7 +96,7 @@ export async function runMatcher(env: Env, partial: Partial<Deps> = {}, onlyRece
     }
   };
 
-  const handle = async (r: Receipt, decision: Decision | undefined, rivals: (url: string) => Receipt[]) => {
+  const handle = async (r: Receipt, decision: Decision | undefined, byId: Map<string, Receipt>) => {
     if (r.pinnedLine) {
       const line = await d.fa.getBankLine(env, r.pinnedLine);
       if (!line) {
@@ -106,10 +106,9 @@ export async function runMatcher(env: Env, partial: Partial<Deps> = {}, onlyRece
       return file(r, line);
     }
     if (!decision) return; // FreeAgent could not be listed, or the receipt has no reading
-    const others = decision.kind === "match" ? rivals(decision.line.url).filter((o) => o.id !== r.id) : [];
-    if (decision.kind === "match" && others.length) {
+    if (decision.kind === "match" && r.rivals.length) {
       if (r.state === "needs_choice") return;
-      const names = others.map((o) => o.supplier || o.subject || o.id).join(", ");
+      const names = r.rivals.map((id) => byId.get(id)).map((o) => o?.supplier || o?.subject || o?.id).join(", ");
       await setState(r, "needs_choice", null, `Another receipt also fits this bank line (${decision.line.url}): ${names}. Choose a bank line, or merge them if they are the same purchase`);
       return note("needs_choice", { ...r, state: "needs_choice", reason: null });
     }
@@ -164,9 +163,14 @@ export async function runMatcher(env: Env, partial: Partial<Deps> = {}, onlyRece
       }
     }
 
+    const byId = new Map(all.map((r) => [r.id, r]));
     for (const r of receipts) {
       try {
-        await handle(r, decisions.get(r.id), (url) => claims.get(url) ?? []);
+        const decision = decisions.get(r.id);
+        // Other receipts whose reading also fits this receipt's only line: the UI offers to merge them. Kept as is when no decision was made.
+        const rivals = decision?.kind === "match" ? (claims.get(decision.line.url) ?? []).filter((o) => o.id !== r.id).map((o) => o.id) : decision || r.pinnedLine ? [] : r.rivals;
+        if (rivals.join() !== r.rivals.join()) await updateReceipt(env.DB, r.id, { rivals });
+        await handle({ ...r, rivals }, decision, byId);
       } catch (e) {
         if (isDown(e)) throw e;
         console.error("match failed", r.id, e);

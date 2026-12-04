@@ -3,7 +3,7 @@ import { ExternalLinkIcon, FileTextIcon, InfoIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router";
 import { PdfPreview } from "@/components/pdf-preview";
-import { ReceiptActions } from "@/components/receipt-actions";
+import { ReceiptActions, SameLineQuestion } from "@/components/receipt-actions";
 import { ErrorAlert, StateBadge, usePageTitle } from "@/components/receipt-bits";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -50,6 +50,7 @@ function Body({ data: { receipt: r, files, events } }: { data: ReceiptResponse }
   const nav = useReceiptNav();
   return (
     <div className="space-y-6">
+      <SameLineQuestion r={r} />
       {r.reason && (
         <p className={`rounded-lg border px-3 py-2 text-sm ${r.tone === "bad" ? "border-destructive/30 bg-destructive/5 text-destructive" : "bg-muted/50"}`}>
           {r.reason}

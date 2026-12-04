@@ -22,7 +22,7 @@ Run these steps in this order. Every command runs from the repo folder.
    - `OWNER_EMAIL`: the only email that Cloudflare Access lets into the UI.
    - `FREEAGENT_CLIENT_ID` and `FREEAGENT_CLIENT_SECRET`: from the FreeAgent developer app.
 5. Set `APP_URL` in `wrangler.jsonc` to the Worker's URL. `FREEAGENT_BASE_URL` selects the FreeAgent company: `https://api.freeagent.com/v2` is the real one, `https://api.sandbox.freeagent.com/v2` is the sandbox. Test against the sandbox first. After a change, deploy and reconnect FreeAgent on the Settings page.
-6. Deploy: `npm run deploy`. It builds the UI first. The Images binding needs Images enabled on the Cloudflare account.
+6. Deploy: `npm run deploy`. It builds the UI, applies any new migrations to the remote D1, then deploys. The migrations go first because the new code writes to the new columns. The Images binding needs Images enabled on the Cloudflare account.
 7. Switch on Cloudflare Access for the Worker. Make the owner's email the only allowed identity.
 8. In Email Routing, verify the `NOTIFY_TO` address as a destination address. The Worker cannot send to an unverified address.
 9. In Email Routing, add a rule that sends mail for the forwarding address to the Worker. When the address is on a subdomain, add the subdomain first (Email Routing, Settings, Subdomains).

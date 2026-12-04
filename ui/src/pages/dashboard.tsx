@@ -3,7 +3,7 @@ import { dashboardStats } from "@stats";
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CircleCheckIcon, FileQuestionIcon, InboxIcon, OctagonAlertIcon, SplitIcon, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
-import { ReceiptActions } from "@/components/receipt-actions";
+import { ReceiptActions, SameLineQuestion } from "@/components/receipt-actions";
 import { ErrorAlert, usePageTitle } from "@/components/receipt-bits";
 import { ReceiptViewer } from "@/components/receipt-viewer";
 import { Button } from "@/components/ui/button";
@@ -201,13 +201,18 @@ function Focus({ r }: { r: ReceiptRow }) {
             {sentence(r.reason)}
           </p>
         )}
-        <div>
-          <h4 className="mb-1.5 text-sm font-semibold">What to do</h4>
-          <ol className="list-decimal space-y-1 pl-5 text-sm text-foreground/80">
-            {guideFor(r).steps.map((s) => <li key={s}>{s}</li>)}
-          </ol>
-        </div>
-        <ReceiptActions r={r} size="default" />
+        {/* a same-purchase question replaces the steps, and its two answers replace the usual buttons */}
+        {r.sameLine.length ? <SameLineQuestion r={r}><ReceiptActions r={r} size="default" /></SameLineQuestion> : (
+          <>
+            <div>
+              <h4 className="mb-1.5 text-sm font-semibold">What to do</h4>
+              <ol className="list-decimal space-y-1 pl-5 text-sm text-foreground/80">
+                {guideFor(r).steps.map((s) => <li key={s}>{s}</li>)}
+              </ol>
+            </div>
+            <ReceiptActions r={r} size="default" />
+          </>
+        )}
       </div>
     </div>
   );
