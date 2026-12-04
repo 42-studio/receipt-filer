@@ -30,6 +30,9 @@
   "vars": {
     "FREEAGENT_BASE_URL": "https://api.freeagent.com/v2",
     "CLAIRIC_MODEL": "@cf/cloudflare/clairic",
-    "APP_URL": "https://receipts.42.studio"
+    "APP_URL": "https://receipts.42.studio",
+    // The Access team and application the owner check trusts. Not secrets: Access shows both on its sign-in page.
+    "ACCESS_TEAM_DOMAIN": "https://st42.cloudflareaccess.com",
+    "ACCESS_AUD": "7425c7a088273c9912d506c0d8c2c19e65e227e4ccb62b95261f65c99dadabb8"
   }
 }

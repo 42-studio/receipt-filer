@@ -7,6 +7,7 @@ import { rateToGbp } from "../match/fx";
 import { decide } from "../match/matcher";
 import { runMatcher } from "../match/run";
 import { readReceipt } from "../read/reader";
+import { accessJwtEmail, fetchCerts, type Certs } from "./access";
 import type { Action, EmailInfo, Stage, FileInfo, ListResponse, MatchResponse, ReceiptDetail, ReceiptResponse, ReceiptRow, SettingsResponse, Tone } from "./api-types";
 
 export interface AppDeps {
@@ -14,9 +15,10 @@ export interface AppDeps {
   read: (env: Env, receiptId: string) => Promise<void>;
   runMatcher: (env: Env, receiptId: string) => Promise<void>;
   rate: typeof rateToGbp;
+  certs: Certs;
 }
 
-const defaults: AppDeps = { fa: freeagent, read: (env, id) => readReceipt(env, id), runMatcher: (env, id) => runMatcher(env, {}, id), rate: rateToGbp };
+const defaults: AppDeps = { fa: freeagent, read: (env, id) => readReceipt(env, id), runMatcher: (env, id) => runMatcher(env, {}, id), rate: rateToGbp, certs: fetchCerts };
 
 // The table under "Receipt states" in the design. It is binding.
 const ACTIONS: Record<State, Action[]> = {
@@ -113,14 +115,20 @@ export function createApp(partial: Partial<AppDeps> = {}) {
   type Status = 400 | 404 | 409 | 503 | 500;
   const fail = (c: C, status: Status, error: string) => c.json({ error }, status);
 
-  // Access puts the signed-in person on the execution context. No context identity means Access did not authenticate this request.
+  // The signed-in person comes from ctx.access when Cloudflare provides it (wrangler dev, tests), else from the
+  // Access JWT, which production needs because the assets router drops ctx.access (see ./access.ts).
+  // No valid identity means Access did not authenticate this request.
   // This runs before everything, the UI's static files included (run_worker_first).
   app.use("*", async (c, next) => {
     const owner = c.env.OWNER_EMAIL?.trim().toLowerCase();
     let email: string | undefined;
     try {
-      email = (await (c.executionCtx as ExecutionContext).access?.getIdentity())?.email?.trim().toLowerCase();
-    } catch {
+      const access = (c.executionCtx as ExecutionContext).access;
+      const jwt = c.req.header("Cf-Access-Jwt-Assertion");
+      email = access ? (await access.getIdentity())?.email : jwt ? await accessJwtEmail(jwt, c.env.ACCESS_TEAM_DOMAIN, c.env.ACCESS_AUD, d.certs) : undefined;
+      email = email?.trim().toLowerCase();
+    } catch (e) {
+      console.error("owner check", e);
       email = undefined;
     }
     if (!owner || email !== owner) return c.text("Forbidden", 403);

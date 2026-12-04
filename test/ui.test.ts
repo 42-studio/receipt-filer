@@ -13,13 +13,15 @@ const NOW = new Date("2026-11-15T10:00:00Z");
 const ASSETS = { fetch: async (req: Request) => new Response(`<!DOCTYPE html><title>ui ${new URL(req.url).pathname}</title>`, { headers: { "Content-Type": "text/html" } }) };
 // defineProperty, not assignment: assigning through the prototype would write to the shared env.
 const withVars = (vars: Record<string, unknown>) => Object.create(env, Object.fromEntries(Object.entries(vars).map(([k, value]) => [k, { value }]))) as Env;
-const E = withVars({ ASSETS: ASSETS as never, OWNER_EMAIL: OWNER, FORWARD_ADDRESS: "receipts-k3v9x2@example.com", APP_URL: "https://receipts.example.com" });
+const TEAM = "https://team.example.com";
+const AUD = "test-aud";
+const E = withVars({ ASSETS: ASSETS as never, OWNER_EMAIL: OWNER, ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: AUD, FORWARD_ADDRESS: "receipts-k3v9x2@example.com", APP_URL: "https://receipts.example.com" });
 const line = (n: number, o: Partial<BankLine> = {}): BankLine => ({ url: `${BASE}/bank_transactions/${n}`, datedOn: "2026-11-14", amountMinor: -2400, description: "ACME LTD", explanations: [{ url: `${BASE}/bank_transaction_explanations/${n}`, grossMinor: -2400 }], ...o });
 
 // Fakes only: no FreeAgent, rate, AI or email call is made.
 function setup(lines: BankLine[] = [line(1)]) {
   const calls: string[] = [];
-  const f = { lines, listError: null as Error | null, attached: [] as string[] };
+  const f = { lines, listError: null as Error | null, attached: [] as string[], keys: [] as JsonWebKey[], certUrls: [] as string[] };
   const fa = {
     listBankLines: async (_e: Env, from: string, gbpOnly = true) => { calls.push(`list ${from}${gbpOnly ? "" : " all currencies"}`); if (f.listError) throw f.listError; return f.lines; },
     getBankLine: async (_e: Env, url: string) => { calls.push(`get ${url}`); if (f.listError) throw f.listError; return f.lines.find((l) => l.url === url) ?? null; },
@@ -31,15 +33,16 @@ function setup(lines: BankLine[] = [line(1)]) {
   };
   const read = vi.fn(async (_e: Env, id: string) => { await updateReceipt(env.DB, id, { state: "waiting_payment", reason: null, supplier: "Acme", totalMinor: 2400, currency: "GBP", receiptDate: "2026-11-13", confidence: 0.9, inputKind: "text" }); });
   const match = (e: Env, id: string) => runMatcher(e, { fa, rate: async () => 1, notify: vi.fn(async () => {}), now: () => NOW, read: read as never, convert: async (_e, x) => x }, id);
-  const deps: AppDeps = { fa, read, runMatcher: match, rate: async () => 1 };
+  const deps: AppDeps = { fa, read, runMatcher: match, rate: async () => 1, certs: async (url) => { f.certUrls.push(url); return { keys: f.keys }; } };
   const app = createApp(deps);
   const ctx = (email: string | null | undefined) => ({ waitUntil() {}, passThroughOnException() {}, ...(email === undefined ? {} : { access: { aud: "aud", getIdentity: async () => (email === null ? undefined : { email }) } }) }) as unknown as ExecutionContext;
-  const call = (path: string, o: { method?: string; email?: string | null; noAccess?: boolean; origin?: string | null; json?: unknown; e?: Env } = {}) => {
+  const call = (path: string, o: { method?: string; email?: string | null; noAccess?: boolean; jwt?: string; origin?: string | null; json?: unknown; e?: Env } = {}) => {
     const method = o.method ?? "GET";
     const headers: Record<string, string> = {};
+    if (o.jwt !== undefined) headers["Cf-Access-Jwt-Assertion"] = o.jwt;
     if (method !== "GET" && o.origin !== null) headers.Origin = o.origin ?? "http://localhost";
     if (o.json !== undefined) headers["Content-Type"] = "application/json";
-    return app.request(path, { method, headers, ...(o.json !== undefined ? { body: JSON.stringify(o.json) } : {}), redirect: "manual" }, o.e ?? E, ctx(o.noAccess ? undefined : (o.email === undefined ? OWNER : o.email)));
+    return app.request(path, { method, headers, ...(o.json !== undefined ? { body: JSON.stringify(o.json) } : {}), redirect: "manual" }, o.e ?? E, ctx(o.noAccess || o.jwt !== undefined ? undefined : (o.email === undefined ? OWNER : o.email)));
   };
   const json = async <T = any>(path: string, o?: Parameters<typeof call>[1]) => (await (await call(path, o)).json()) as T;
   const matchLine = (id: string, url: string) => call(`/api/receipts/${id}/match`, { method: "POST", json: { line: url } });
@@ -71,6 +74,56 @@ it("refuses a request with no Access identity or another person's identity", asy
     expect((await call(path)).status, path).toBe(200);
   }
   expect((await call("/", { email: " Owner@Example.com " })).status).toBe(200);
+});
+
+// Production has no ctx.access (the assets router drops it), so the Worker checks the Access JWT itself.
+const b64 = (b: Uint8Array | string) => btoa(typeof b === "string" ? b : String.fromCharCode(...b)).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
+async function signer(kid: string) {
+  const pair = (await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"])) as CryptoKeyPair;
+  const jwk = { ...((await crypto.subtle.exportKey("jwk", pair.publicKey)) as JsonWebKey), kid };
+  const sign = async (claims: Record<string, unknown>, header: Record<string, unknown> = { alg: "RS256", kid }) => {
+    const unsigned = `${b64(JSON.stringify(header))}.${b64(JSON.stringify(claims))}`;
+    return `${unsigned}.${b64(new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey, new TextEncoder().encode(unsigned))))}`;
+  };
+  return { jwk, sign };
+}
+const claims = (o: Record<string, unknown> = {}) => ({ iss: TEAM, aud: [AUD], email: OWNER, exp: Math.floor(Date.now() / 1000) + 600, nbf: Math.floor(Date.now() / 1000) - 10, ...o });
+
+it("lets the owner in with a valid Access JWT when there is no ctx.access", async () => {
+  const { call, f } = setup();
+  const k = await signer(`kid-${crypto.randomUUID()}`);
+  f.keys = [k.jwk];
+  const token = await k.sign(claims());
+  for (const path of ["/", "/api/receipts", "/assets/index.js", "/health"]) expect((await call(path, { jwt: token })).status, path).toBe(200);
+  expect(f.certUrls).toContain(`${TEAM}/cdn-cgi/access/certs`);
+  expect((await call("/", { jwt: await k.sign(claims({ email: " Owner@Example.com " })) })).status).toBe(200);
+});
+
+it("refuses an Access JWT that is forged, expired, for another app or for another person", async () => {
+  const { call, f } = setup();
+  const kid = `kid-${crypto.randomUUID()}`;
+  const k = await signer(kid);
+  const forger = await signer(kid); // same kid, different key
+  f.keys = [k.jwk];
+  const bad = {
+    "another person": await k.sign(claims({ email: "someone-else@example.com" })),
+    "no email": await k.sign(claims({ email: undefined })),
+    "another application": await k.sign(claims({ aud: ["other-aud"] })),
+    "another team": await k.sign(claims({ iss: "https://evil.cloudflareaccess.com" })),
+    expired: await k.sign(claims({ exp: Math.floor(Date.now() / 1000) - 1 })),
+    "not yet valid": await k.sign(claims({ nbf: Math.floor(Date.now() / 1000) + 3600 })),
+    "signed by another key": await forger.sign(claims()),
+    "an unknown kid": await (await signer("kid-unknown")).sign(claims()),
+    "alg none": `${b64(JSON.stringify({ alg: "none", kid }))}.${b64(JSON.stringify(claims()))}.`,
+    "a tampered payload": (await k.sign(claims({ email: "someone-else@example.com" }))).replace(/^([^.]+)\.[^.]+/, (_m, h) => `${h}.${b64(JSON.stringify(claims()))}`),
+    garbage: "not.a.jwt",
+    empty: "",
+  };
+  for (const [why, jwt] of Object.entries(bad)) expect((await call("/api/receipts", { jwt })).status, why).toBe(403);
+  // No team or application configured: nothing is trusted.
+  const good = await k.sign(claims());
+  expect((await call("/", { jwt: good, e: withVars({ ASSETS, OWNER_EMAIL: OWNER, ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: "" }) })).status).toBe(403);
+  expect((await call("/", { jwt: good, e: withVars({ ASSETS, OWNER_EMAIL: OWNER, ACCESS_TEAM_DOMAIN: "", ACCESS_AUD: AUD }) })).status).toBe(403);
 });
 
 it("fails closed when OWNER_EMAIL is blank", async () => {
