@@ -203,15 +203,18 @@ it("runs for one receipt when given its id", async () => {
   expect(f.attachCalls).toHaveLength(1);
 });
 
-it("pins neither of two same-amount receipts that fit one line", async () => {
-  const older = await make({ receiptDate: "2026-11-12" });
-  const newer = await make({ receiptDate: "2026-11-13" });
+it("pins neither of two same-amount receipts that fit one line, and names the other in each one's history", async () => {
+  const older = await make({ receiptDate: "2026-11-12", supplier: "Older Co" });
+  const newer = await make({ receiptDate: "2026-11-13", supplier: "Newer Co" });
   const { f, deps, notify } = fakes([line(1)]);
   await runMatcher(E, deps);
   for (const r of [older, newer]) {
     expect(await get(r.id)).toMatchObject({ state: "needs_choice", pinnedLine: null });
     expect((await listEvents(env.DB, r.id)).map((e) => e.message).join("\n")).toContain("Another receipt also fits this bank line");
   }
+  const history = async (id: string) => (await listEvents(env.DB, id)).map((e) => e.message).join("\n");
+  expect(await history(older.id)).toContain(`${line(1).url}): Newer Co.`);
+  expect(await history(newer.id)).toContain(`${line(1).url}): Older Co.`);
   expect(f.attachCalls).toHaveLength(0);
   expect(notify.mock.calls.filter((c: any[]) => c[1] === "needs_choice")).toHaveLength(2);
 });

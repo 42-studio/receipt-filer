@@ -4,7 +4,7 @@ import { addFile, createReceipt, getReceipt, getSetting, listEvents, listFiles, 
 import type { Env } from "../src/env";
 import { FreeAgentUnavailable, pickExplanation, type BankLine } from "../src/freeagent/client";
 import { runMatcher } from "../src/match/run";
-import type { ListResponse, MatchResponse, ReceiptResponse, SettingsResponse } from "../src/ui/api-types";
+import type { ListResponse, MatchResponse, MergeResponse, ReceiptResponse, SettingsResponse } from "../src/ui/api-types";
 import { createApp, type AppDeps } from "../src/ui/app";
 
 const OWNER = "owner@example.com";
@@ -166,7 +166,7 @@ it("lists open receipts before filed ones with their actions", async () => {
   const { receipts } = await json<ListResponse>("/api/receipts");
   expect(receipts.map((r) => r.title)).toEqual(["Open Co", "Filed Co"]);
   expect(receipts[1]).toMatchObject({ id: filed.id, actions: ["delete"], stateLabel: "Filed", tone: "ok" });
-  expect(receipts[0]).toMatchObject({ id: open.id, actions: ["match", "retry", "delete"], amount: "GBP 24.00", stateLabel: "Waiting for payment" });
+  expect(receipts[0]).toMatchObject({ id: open.id, actions: ["match", "retry", "merge", "delete"], amount: "GBP 24.00", stateLabel: "Waiting for payment" });
   expect(receipts[0]).toMatchObject({ totalMinor: 2400, currency: "GBP", filedAt: null, pinnedBy: null, duplicateOf: null });
   await updateReceipt(env.DB, open.id, { totalMinor: 1234567890 });
   expect((await json<ListResponse>("/api/receipts")).receipts[0].amount).toBe("GBP 12,345,678.90"); // thousands grouped
@@ -196,8 +196,8 @@ it("names one guided action for each state that needs one, from the actions it a
 it("offers only the actions the state allows", async () => {
   const { call, json } = setup();
   const table: Record<string, string[]> = {
-    reading: ["delete"], could_not_read: ["match", "retry", "delete"], duplicate: ["delete"], waiting_payment: ["match", "retry", "delete"],
-    needs_choice: ["match", "delete"], waiting_explanation: ["match", "delete"], filed: ["delete"], failed: ["match", "retry", "delete"],
+    reading: ["delete"], could_not_read: ["match", "retry", "merge", "delete"], duplicate: ["delete"], waiting_payment: ["match", "retry", "merge", "delete"],
+    needs_choice: ["match", "merge", "delete"], waiting_explanation: ["match", "merge", "delete"], filed: ["delete"], failed: ["match", "retry", "merge", "delete"],
   };
   for (const [state, allowed] of Object.entries(table)) {
     const r = await make({ state: state as never });
@@ -205,6 +205,8 @@ it("offers only the actions the state allows", async () => {
     expect(receipt.actions, state).toEqual(allowed);
     if (receipt.primary) expect(allowed, `${state} primary`).toContain(receipt.primary.action);
     expect((await call(`/api/receipts/${r.id}/match`)).status, `${state} GET match`).toBe(allowed.includes("match") ? 200 : 409);
+    expect((await call(`/api/receipts/${r.id}/merge`)).status, `${state} GET merge`).toBe(allowed.includes("merge") ? 200 : 409);
+    if (!allowed.includes("merge")) expect((await call(`/api/receipts/${r.id}/merge`, { method: "POST", json: { into: r.id } })).status, `${state} merge`).toBe(409);
     if (!allowed.includes("retry")) expect((await call(`/api/receipts/${r.id}/retry`, { method: "POST" })).status, `${state} retry`).toBe(409);
     if (!allowed.includes("delete")) expect((await call(`/api/receipts/${r.id}`, { method: "DELETE" })).status, `${state} delete`).toBe(409);
   }
@@ -375,6 +377,59 @@ it("delete removes the receipt and its files and makes no FreeAgent call", async
   for (const k of keys) expect(await env.FILES.get(k)).toBeNull();
   expect(calls).toEqual([]);
   expect((await call(`/api/receipts/${r.id}`, { method: "DELETE" })).status).toBe(404);
+});
+
+// Issue #4: an order confirmation and its invoice are one purchase; both fit one line, and both files belong on it.
+it("merge moves the files onto the other receipt, deletes the merged one, and files both files on the line", async () => {
+  const { call, json, f, fa } = setup();
+  const order = await make({ supplier: null, subject: "Your order is being processed", inputKind: "image" });
+  const invoice = await make({ supplier: "Apple" });
+  await runMatcher(E, { fa, rate: async () => 1, notify: vi.fn(async () => {}), now: () => NOW, read: vi.fn() as never, convert: async (_e, x) => x });
+  for (const r of [order, invoice]) expect((await get(r.id)).state).toBe("needs_choice");
+  const moved = await listFiles(env.DB, order.id);
+
+  const res = await call(`/api/receipts/${order.id}/merge`, { method: "POST", json: { into: invoice.id } });
+  expect(res.status).toBe(200);
+  expect(((await res.json()) as { receipt: { id: string; state: string } }).receipt).toMatchObject({ id: invoice.id, state: "filed" });
+  expect(await getReceipt(env.DB, order.id)).toBeNull();
+  expect(await listEvents(env.DB, order.id)).toEqual([]);
+  expect((await listFiles(env.DB, invoice.id)).map((x) => x.id)).toEqual(expect.arrayContaining(moved.map((x) => x.id)));
+  expect(await get(invoice.id)).toMatchObject({ pinnedLine: line(1).url, attachmentUrls: [expect.any(String), expect.any(String)] });
+  expect(f.attached).toEqual([`${BASE}/bank_transaction_explanations/1`]); // one attach, carrying both files
+  const history = (await json<ReceiptResponse>(`/api/receipts/${invoice.id}`)).events.map((e) => e.message).join("\n");
+  expect(history).toContain(`Merged in 1 file(s) from Your order is being processed (receipt ${order.id}`);
+});
+
+it("lists the receipts a receipt can merge into, same amount first", async () => {
+  const { json } = setup();
+  const r = await make({ state: "needs_choice" });
+  const other = await make({ totalMinor: 999, supplier: "Other" });
+  const same = await make({ state: "could_not_read", supplier: "Same" });
+  for (const state of ["filed", "duplicate", "reading"] as const) await make({ state });
+  const { receipt, targets } = await json<MergeResponse>(`/api/receipts/${r.id}/merge`);
+  expect(receipt.id).toBe(r.id);
+  expect(targets.map((t) => [t.id, t.sameAmount])).toEqual([[same.id, true], [other.id, false]]);
+});
+
+it("refuses a merge that could lose files or file twice, and changes nothing", async () => {
+  const { call, calls } = setup();
+  const r = await make();
+  const ok = await make();
+  const post = (id: string, into: unknown) => call(`/api/receipts/${id}/merge`, { method: "POST", json: { into } });
+  expect((await post(r.id, r.id)).status).toBe(400); // itself
+  expect((await post(r.id, "no-such-id")).status).toBe(400);
+  expect((await post(r.id, 42)).status).toBe(400);
+  for (const state of ["filed", "duplicate", "reading"] as const) expect((await post(r.id, (await make({ state })).id)).status, state).toBe(409);
+  const bodyOnly = await make({ state: "could_not_read", reason: "no_attachment" }, 0);
+  expect((await post(bodyOnly.id, ok.id)).status).toBe(400); // nothing to move; its body would be lost
+  // A held attach claim (an attach in progress, or an unconfirmed one) on either side stops it.
+  await env.DB.prepare("UPDATE receipts SET attach_claimed_at = ? WHERE id = ?").bind(NOW.toISOString(), ok.id).run();
+  expect((await post(r.id, ok.id)).status).toBe(409);
+  expect((await post(ok.id, r.id)).status).toBe(409);
+  expect(await listFiles(env.DB, r.id)).toHaveLength(1);
+  expect(await listFiles(env.DB, ok.id)).toHaveLength(1);
+  expect((await get(r.id)).state).toBe("waiting_payment");
+  expect(calls).toEqual([]);
 });
 
 it("retry keeps a manual pin and clears an auto pin", async () => {

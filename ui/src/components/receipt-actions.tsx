@@ -1,25 +1,29 @@
-import type { Action, ReceiptRow } from "@api";
-import { EllipsisIcon, EyeIcon, LinkIcon, Loader2Icon, RotateCwIcon, Trash2Icon } from "lucide-react";
+import type { Action, MergeResponse, ReceiptRow } from "@api";
+import { EllipsisIcon, EyeIcon, LinkIcon, Loader2Icon, MergeIcon, RotateCwIcon, Trash2Icon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { ErrorAlert, StateBadge, ToneBadge } from "@/components/receipt-bits";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { api, notifyChanged, type ApiError } from "@/lib/api";
+import { api, notifyChanged, useApi, type ApiError } from "@/lib/api";
 import { useReceiptNav } from "@/lib/nav";
 
-const ICON: Record<Action, ReactNode> = { match: <LinkIcon aria-hidden />, retry: <RotateCwIcon aria-hidden />, delete: <Trash2Icon aria-hidden /> };
+const ICON: Record<Action, ReactNode> = { match: <LinkIcon aria-hidden />, retry: <RotateCwIcon aria-hidden />, merge: <MergeIcon aria-hidden />, delete: <Trash2Icon aria-hidden /> };
 
-/** Retry and delete with their busy state and the delete confirmation; match opens the match dialog. */
+/** Retry and delete with their busy state and the delete confirmation; match opens the match dialog, merge the merge picker. */
 function useReceiptActions(r: ReceiptRow, onDeleted?: () => void) {
   const nav = useReceiptNav();
   const [busy, setBusy] = useState<Action | null>(null);
   const [confirming, setConfirming] = useState(false);
+  const [merging, setMerging] = useState(false);
 
   const retry = async () => {
     setBusy("retry");
@@ -47,7 +51,7 @@ function useReceiptActions(r: ReceiptRow, onDeleted?: () => void) {
       setBusy(null);
     }
   };
-  const run = (a: Action) => (a === "match" ? nav.open(r.id, true) : a === "retry" ? void retry() : setConfirming(true));
+  const run = (a: Action) => (a === "match" ? nav.open(r.id, true) : a === "retry" ? void retry() : a === "merge" ? setMerging(true) : setConfirming(true));
 
   const confirm = (
     <AlertDialog open={confirming} onOpenChange={setConfirming}>
@@ -68,7 +72,8 @@ function useReceiptActions(r: ReceiptRow, onDeleted?: () => void) {
       </AlertDialogContent>
     </AlertDialog>
   );
-  return { busy, run, confirm, nav };
+  const merge = merging && <MergeDialog r={r} onClose={() => setMerging(false)} onMerged={onDeleted} />;
+  return { busy, run, confirm: <>{confirm}{merge}</>, nav };
 }
 
 /**
@@ -106,6 +111,7 @@ export function ReceiptActions({ r, inDetails = false, size = "sm" }: { r: Recei
           {!inDetails && <DropdownMenuItem onSelect={() => nav.open(r.id)}><EyeIcon aria-hidden />View details</DropdownMenuItem>}
           {others.includes("match") && <DropdownMenuItem onSelect={() => run("match")}><LinkIcon aria-hidden />{r.matchLabel}</DropdownMenuItem>}
           {others.includes("retry") && <DropdownMenuItem onSelect={() => run("retry")}><RotateCwIcon aria-hidden />Read again</DropdownMenuItem>}
+          {others.includes("merge") && <DropdownMenuItem onSelect={() => run("merge")}><MergeIcon aria-hidden />Merge into…</DropdownMenuItem>}
           {others.includes("delete") && (
             <>
               {(!inDetails || others.length > 1) && <DropdownMenuSeparator />}
@@ -116,5 +122,68 @@ export function ReceiptActions({ r, inDetails = false, size = "sm" }: { r: Recei
       </DropdownMenu>
       {confirm}
     </div>
+  );
+}
+
+/** Pick the receipt to merge `r` into: its files move there and `r` is deleted. Same-amount receipts come first (from the API). */
+function MergeDialog({ r, onClose, onMerged }: { r: ReceiptRow; onClose: () => void; onMerged?: () => void }) {
+  const { data, error } = useApi<MergeResponse>(`/api/receipts/${r.id}/merge`, { live: false });
+  const [busy, setBusy] = useState<string | null>(null);
+  const merge = async (into: MergeResponse["targets"][number]) => {
+    setBusy(into.id);
+    try {
+      const { receipt } = await api<{ receipt: ReceiptRow }>(`/api/receipts/${r.id}/merge`, { method: "POST", json: { into: into.id } });
+      toast.success(`Merged ${r.title} into ${receipt.title}: ${receipt.stateLabel.toLowerCase()}`);
+      onClose();
+      onMerged?.();
+      notifyChanged();
+    } catch (e) {
+      toast.error((e as ApiError).message);
+      setBusy(null);
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && busy === null) onClose(); }}>
+      <DialogContent className="flex max-h-[85svh] flex-col gap-0 p-0 sm:max-w-xl">
+        <DialogHeader className="border-b p-4 pr-12 text-left">
+          <DialogTitle>Merge {r.title} into another receipt</DialogTitle>
+          <DialogDescription>
+            Use this when two receipts are the same purchase, such as an order confirmation and its invoice.
+            The files of {r.title} move to the receipt you choose, and both are attached to its bank line. Then {r.title} is deleted.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          {error ? <div className="p-4"><ErrorAlert error={error} /></div> : !data ? (
+            <div className="space-y-3 p-4">{Array.from({ length: 3 }, (_, i) => <Skeleton key={i} className="h-12 w-full" />)}</div>
+          ) : data.targets.length === 0 ? (
+            <p className="px-4 py-12 text-center text-muted-foreground">No other receipt can take these files now.</p>
+          ) : (
+            <ul className="divide-y">
+              {data.targets.map((t) => (
+                <li key={t.id} className="flex items-center gap-3 px-4 py-3">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <p className="flex flex-wrap items-center gap-2 font-medium break-words">
+                      {t.sameAmount && <ToneBadge tone="ok">Same amount</ToneBadge>}
+                      {t.title}
+                    </p>
+                    <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground tabular-nums">
+                      Received {t.received} <StateBadge r={t} />
+                    </p>
+                  </div>
+                  <span className="shrink-0 font-semibold tabular-nums">{t.amount}</span>
+                  <Button size="sm" variant={t.sameAmount ? "default" : "outline"} onClick={() => merge(t)} disabled={busy !== null} aria-label={`Merge into ${t.title}, ${t.amount}`}>
+                    {busy === t.id && <Loader2Icon className="animate-spin" aria-hidden />}Merge
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+        <DialogFooter className="m-0 border-t p-4">
+          <Button variant="outline" onClick={onClose} disabled={busy !== null}>Cancel</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

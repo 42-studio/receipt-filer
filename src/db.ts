@@ -98,6 +98,26 @@ export async function deleteReceipt(db: D1Database, id: string): Promise<StoredF
   return files;
 }
 
+/**
+ * Moves every file of receipt `from` onto receipt `into`, notes it on `into`, and deletes `from`, in one transaction.
+ * Nothing changes, and it returns false, unless both receipts are unclaimed and unfiled and `into` is in one of `intoStates`.
+ */
+export async function mergeInto(db: D1Database, from: string, into: string, intoStates: string[], message: string): Promise<boolean> {
+  const states = intoStates.map((_, i) => `?${i + 5}`).join(",");
+  // Every statement carries the same check, so either all of them run or none does.
+  const ok = `EXISTS (SELECT 1 FROM receipts WHERE id = ?1 AND attach_claimed_at IS NULL AND attachment_urls IS NULL)
+    AND EXISTS (SELECT 1 FROM receipts WHERE id = ?2 AND attach_claimed_at IS NULL AND attachment_urls IS NULL AND state IN (${states}))`;
+  const params = [from, into, now(), message, ...intoStates];
+  const results = await db.batch([
+    db.prepare(`INSERT INTO events (receipt_id, at, message) SELECT ?2, ?3, ?4 WHERE ${ok}`).bind(...params),
+    db.prepare(`UPDATE files SET receipt_id = ?2 WHERE receipt_id = ?1 AND ${ok}`).bind(...params),
+    db.prepare(`UPDATE receipts SET updated_at = ?3 WHERE id = ?2 AND ${ok}`).bind(...params),
+    db.prepare(`DELETE FROM events WHERE receipt_id = ?1 AND ${ok}`).bind(...params),
+    db.prepare(`DELETE FROM receipts WHERE id = ?1 AND ${ok}`).bind(...params),
+  ]);
+  return results[4].meta.changes > 0;
+}
+
 export async function addFile(db: D1Database, f: Omit<StoredFile, "id"> & { id?: string }): Promise<StoredFile> {
   const file = { id: crypto.randomUUID(), ...f };
   await db

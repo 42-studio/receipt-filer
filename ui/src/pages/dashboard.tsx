@@ -26,7 +26,11 @@ const GUIDE: Record<string, { icon: LucideIcon; steps: string[] }> = {
   },
   needs_choice: {
     icon: SplitIcon,
-    steps: ["More than one bank line fits this receipt.", "Choose the one that is really its payment."],
+    steps: [
+      "More than one bank line fits this receipt, or another receipt fits the same line.",
+      "Choose the bank line that is really its payment.",
+      "Two receipts for one purchase, such as an order and its invoice? Merge one into the other from the ⋯ menu.",
+    ],
   },
 };
 const GENERIC_GUIDE = { icon: OctagonAlertIcon, steps: ["Open the receipt to see what it needs."] };
