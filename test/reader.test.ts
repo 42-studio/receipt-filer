@@ -14,12 +14,14 @@ const textEmail = { subject: "Receipt", body: "Thanks", bodyIsHtml: false, email
 const LONG = "Total paid 424.70 GBP, thanks for your order, jumbled text that is long enough to count";
 
 type Answers = Record<string, { value: unknown; confidence: number }>;
-const answers = (o: { total?: number | null; date?: string | null; date_text?: string | null; supplier?: string | null; currency?: string | null; conf?: number }): Answers => ({
+const answers = (o: { total?: number | null; date?: string | null; date_text?: string | null; supplier?: string | null; currency?: string | null; item_count?: number | null; item?: string | null; conf?: number }): Answers => ({
   total: { value: o.total === undefined ? 45 : o.total, confidence: o.conf ?? 0.9 },
   date: { value: o.date ?? null, confidence: 0.9 },
   date_text: { value: o.date_text ?? null, confidence: 0.5 },
   supplier: { value: o.supplier ?? null, confidence: 0.9 },
   currency: { value: o.currency ?? null, confidence: 0.4 },
+  item_count: { value: o.item_count ?? null, confidence: 0.8 },
+  item: { value: o.item ?? null, confidence: 0.8 },
 });
 
 // Fakes only: the real AI and IMAGES bindings are remote and cost money.
@@ -70,7 +72,7 @@ it("sends subject, body and PDF text together, with the email date as reference_
   expect(req.input.state).toContain("jumbled");
   expect(req.input.reference_date).toBe("2026-11-13");
   expect(req.input.images ?? []).toHaveLength(0);
-  expect(Object.keys(req.input.fields)).toEqual(["total", "date", "date_text", "supplier", "currency"]);
+  expect(Object.keys(req.input.fields)).toEqual(["total", "date", "date_text", "supplier", "currency", "item_count", "item"]);
 });
 
 it("sends a plain reference day when the email date is a timestamp, and none when it is not a day", async () => {
@@ -139,7 +141,7 @@ it("maps the answers", async () => {
   h.f.runAnswers = answers({ total: 45, date: "2026-07-11", date_text: "07/11/2026", supplier: "Saltmarsh Kitchen", currency: "£" });
   expect(await readInput(h.env, textEmail, [textPdf])).toEqual({
     ok: true,
-    reading: { totalMinor: 4500, confidence: 0.9, date: "2026-11-07", supplier: "Saltmarsh Kitchen", currency: "GBP", inputKind: "text" },
+    reading: { totalMinor: 4500, confidence: 0.9, date: "2026-11-07", supplier: "Saltmarsh Kitchen", item: null, currency: "GBP", inputKind: "text" },
   });
 });
 
@@ -148,9 +150,23 @@ it("keeps a negative total for a refund", async () => {
   expect(await readInput(h.env, textEmail, [textPdf])).toMatchObject({ ok: true, reading: { totalMinor: -4500 } });
 });
 
-it("drops the supplier for image input", async () => {
-  h.f.runAnswers = answers({ supplier: "Saltmarsh Kitchen" });
-  expect(await readInput(h.env, textEmail, [jpeg()])).toMatchObject({ ok: true, reading: { supplier: null, inputKind: "image" } });
+it("drops the supplier and item for image input", async () => {
+  h.f.runAnswers = answers({ supplier: "Saltmarsh Kitchen", item_count: 1, item: "Lunch" });
+  expect(await readInput(h.env, textEmail, [jpeg()])).toMatchObject({ ok: true, reading: { supplier: null, item: null, inputKind: "image" } });
+});
+
+it("keeps the item only when the receipt lists exactly one", async () => {
+  const item = async (o: { item_count?: number | null; item?: string | null }) => {
+    h.f.runAnswers = answers({ supplier: "Google Play", ...o });
+    const out = await readInput(h.env, textEmail, [textPdf]);
+    return out.ok ? out.reading.item : "not ok";
+  };
+  expect(await item({ item_count: 1, item: " Monthly subscription " })).toBe("Monthly subscription");
+  expect(await item({ item_count: 2, item: "Flat white" })).toBeNull(); // one of several would mislead
+  expect(await item({ item_count: null, item: "Flat white" })).toBeNull();
+  expect(await item({ item_count: 1, item: "  " })).toBeNull();
+  expect(await item({ item_count: 1, item: null })).toBeNull();
+  expect(await item({ item_count: 1, item: "x".repeat(200) })).toHaveLength(60);
 });
 
 it("returns no_total when Clairic gives no total, and zero_total for 0.00", async () => {
@@ -191,10 +207,10 @@ it("readReceipt writes waiting_payment, or could_not_read with the reason, or le
     return r.id;
   };
 
-  h.f.runAnswers = answers({ total: 45.5, supplier: "Saltmarsh", currency: "£", date: "2026-11-10" });
+  h.f.runAnswers = answers({ total: 45.5, supplier: "Saltmarsh", currency: "£", date: "2026-11-10", item_count: 1, item: "Set lunch" });
   let id = await make();
   await readReceipt(h.env, id);
-  expect(await getReceipt(env.DB, id)).toMatchObject({ state: "waiting_payment", supplier: "Saltmarsh", totalMinor: 4550, currency: "GBP", receiptDate: "2026-11-10", confidence: 0.9, inputKind: "text" });
+  expect(await getReceipt(env.DB, id)).toMatchObject({ state: "waiting_payment", supplier: "Saltmarsh", item: "Set lunch", totalMinor: 4550, currency: "GBP", receiptDate: "2026-11-10", confidence: 0.9, inputKind: "text" });
   expect((await listEvents(env.DB, id)).length).toBe(1);
 
   h.f.runAnswers = answers({ total: null });
