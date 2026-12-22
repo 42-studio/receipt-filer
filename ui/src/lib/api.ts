@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -34,8 +34,10 @@ const POLL_MS = 30_000;
 export function useApi<T>(path: string, { live = true, poll = false }: { live?: boolean; poll?: boolean } = {}) {
   const [result, setResult] = useState<{ path: string; data: T | null; error: ApiError | null }>({ path, data: null, error: null });
   const [tick, setTick] = useState(0);
+  const loadingNow = useRef(false);
   useEffect(() => {
     let current = true;
+    loadingNow.current = true;
     api<T>(path).then(
       (d) => { if (current) setResult({ path, data: d, error: null }); },
       (e: unknown) => {
@@ -43,7 +45,7 @@ export function useApi<T>(path: string, { live = true, poll = false }: { live?: 
         // a failed reload keeps this path's data; a failed new path shows only its error
         if (current) setResult((r) => ({ path, data: r.path === path ? r.data : null, error }));
       },
-    );
+    ).finally(() => { if (current) loadingNow.current = false; });
     return () => { current = false; };
   }, [path, tick]);
   const reload = useCallback(() => setTick((t) => t + 1), []);
@@ -54,7 +56,8 @@ export function useApi<T>(path: string, { live = true, poll = false }: { live?: 
   }, [reload, live]);
   useEffect(() => {
     if (!poll) return;
-    const check = () => { if (document.visibilityState === "visible") reload(); };
+    // Not while a load is still out: on a slow line each poll would cancel the last, and none would ever land.
+    const check = () => { if (document.visibilityState === "visible" && !loadingNow.current) reload(); };
     const t = setInterval(check, POLL_MS);
     document.addEventListener("visibilitychange", check);
     return () => { clearInterval(t); document.removeEventListener("visibilitychange", check); };

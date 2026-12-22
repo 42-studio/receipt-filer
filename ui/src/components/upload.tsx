@@ -16,6 +16,7 @@ type Upload = {
 };
 
 const UploadContext = createContext<Upload | null>(null);
+const MAX_UPLOAD_BYTES = 5_000_000; // MAX_FILE_BYTES in src/env.ts
 
 function useUpload() {
   const upload = useContext(UploadContext);
@@ -51,6 +52,8 @@ export function UploadProvider({ children }: { children: ReactNode }) {
       const form = new FormData();
       form.append("file", file);
       try {
+        // The server says the same; checking here first means a 100 MB video is never sent.
+        if (file.size > MAX_UPLOAD_BYTES) throw new ApiError(`${file.name} is over the 5 MB limit. Make it smaller and upload it again.`, 400);
         const { receipt } = await api<UploadResponse>("/api/receipts", { method: "POST", body: form });
         if (receipt.stage === "duplicate") duplicates.push(file.name); else added++;
       } catch (e) {
@@ -98,7 +101,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
   return (
     <UploadContext.Provider value={{ progress, drag, pick }}>
       {children}
-      <input ref={files} type="file" multiple accept="application/pdf,image/*,.heic" className="hidden" onChange={onPicked} />
+      <input ref={files} type="file" multiple accept="application/pdf,image/*,.heic,.heif" className="hidden" onChange={onPicked} />
       <input ref={camera} type="file" accept="image/*" capture="environment" className="hidden" onChange={onPicked} />
     </UploadContext.Provider>
   );
@@ -189,6 +192,8 @@ function UploadBox() {
 function EmailBox() {
   const { data } = useApi<SettingsResponse>("/api/settings", { live: false });
   const [copied, setCopied] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
   const address = data?.forwardAddress;
   const box = "group relative grid h-full w-15 place-items-center rounded-xl bg-foreground/[0.035] text-muted-foreground transition-colors hover:bg-foreground/[0.07] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
   if (data && !address) {
@@ -207,13 +212,15 @@ function EmailBox() {
     try {
       await navigator.clipboard.writeText(address);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      clearTimeout(timer.current); // a second click restarts the "Copied" time
+      timer.current = setTimeout(() => setCopied(false), 1800);
     } catch {
       toast.error("Could not copy. Copy the address from the Settings page.");
     }
   };
   return (
-    <button type="button" onClick={copy} disabled={!address} aria-label={address ? `Copy the forwarding address, ${address}` : "Forwarding address"} className={cn(box, copied && "text-emerald-700 dark:text-emerald-400")}>
+    <button type="button" onClick={copy} disabled={!address} aria-label={!address ? "Forwarding address" : copied ? "Copied the forwarding address" : `Copy the forwarding address, ${address}`} className={cn(box, copied && "text-emerald-700 dark:text-emerald-400")}>
+      <span className="sr-only" role="status">{copied ? "Copied" : ""}</span>
       {copied ? <CheckIcon key="copied" className="size-4 animate-in zoom-in-50 duration-200" aria-hidden /> : <MailIcon key="mail" className="size-4" aria-hidden />}
       {address && (
         <Tip show={copied}>

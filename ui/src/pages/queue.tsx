@@ -58,7 +58,7 @@ export function QueuePage() {
     <>
       <PageTitle sub="Every receipt, newest open ones first.">Queue</PageTitle>
       {error && <ErrorAlert error={error} />}
-      {!error && (
+      {(data || !error) && (
         <>
           <div className="mb-4 flex flex-wrap items-center gap-3">
             {/* the border sits outside the scroller, so the fade dims the buttons and not the box */}

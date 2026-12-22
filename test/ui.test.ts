@@ -665,6 +665,28 @@ it("each file in a batch becomes its own receipt, and a refused one does not sto
   expect((await listFiles(env.DB, heic.id))[0]).toMatchObject({ contentType: "image/heic", size: 64 });
 });
 
+it("an upload that cannot be stored is an error, and leaves no empty receipt", async () => {
+  const { upload, read } = setup();
+  const broken = withVars({ FILES: { put: async () => { throw new Error("R2 is down"); } } });
+  const res = await upload("r.pdf", "application/pdf", undefined, { e: broken });
+  expect(res.status).toBe(500);
+  expect(((await res.json()) as ErrorResponse).error).toBe("r.pdf could not be saved. Upload it again.");
+  expect(await listReceipts(env.DB)).toHaveLength(0);
+  expect(read).not.toHaveBeenCalled();
+});
+
+it("refuses an empty file, and takes a HEIF photo", async () => {
+  const { upload } = setup();
+  const empty = await upload("blank.pdf", "application/pdf", new Uint8Array(0));
+  expect(empty.status).toBe(400);
+  expect(((await empty.json()) as ErrorResponse).error).toBe("blank.pdf is empty. Choose the file again.");
+  const heif = await upload("IMG_2.HEIF", "");
+  expect(heif.status).toBe(201);
+  const { receipt } = (await heif.json()) as UploadResponse;
+  expect((await listFiles(env.DB, receipt.id))[0]).toMatchObject({ contentType: "image/heif" });
+  expect((await listReceipts(env.DB)).map((r) => r.subject)).toEqual(["IMG_2.HEIF"]);
+});
+
 it("refuses an upload with no file", async () => {
   const { call } = setup();
   const res = await call("/api/receipts", { method: "POST", form: new FormData() });

@@ -176,10 +176,18 @@ export function createApp(partial: Partial<AppDeps> = {}) {
     const type = receiptType({ filename: name, contentType: file.type || "application/octet-stream" });
     if (!type) return fail(c, 400, `${name} is not a PDF or an image. Upload a PDF, JPEG, PNG, GIF, WebP or HEIC file.`);
     if (file.size > MAX_FILE_BYTES) return fail(c, 400, `${name} is over the 5 MB limit. Make it smaller and upload it again.`);
+    if (file.size === 0) return fail(c, 400, `${name} is empty. Choose the file again.`); // and every empty file would be a "duplicate" of the first
     const data = new Uint8Array(await file.arrayBuffer());
-    const { id, read } = await storeReceipt(c.env, { messageId: null, emailDate: null, sender: null, subject: name, body: null, bodyIsHtml: false }, [{ filename: name, contentType: type, data }]);
+    // No notification: the uploader hears of a failure in the reply.
+    const { id, read } = await storeReceipt(c.env, { messageId: null, emailDate: null, sender: null, subject: name, body: null, bodyIsHtml: false }, [{ filename: name, contentType: type, data }], [], async () => {});
+    const r = (await getReceipt(c.env.DB, id))!;
+    if (!read && r.state !== "duplicate") {
+      // The file never reached storage, so the receipt is empty: drop it and say so while the uploader still has the file.
+      await deleteReceipt(c.env.DB, id);
+      return fail(c, 500, `${name} could not be saved. Upload it again.`);
+    }
     if (read) c.executionCtx.waitUntil(d.read(c.env, id).then(() => d.runMatcher(c.env, id)).catch((e) => console.error("after-upload run failed", e))); // the cron run retries
-    return c.json({ receipt: detail((await getReceipt(c.env.DB, id))!) } satisfies UploadResponse, 201);
+    return c.json({ receipt: detail(r) } satisfies UploadResponse, 201);
   });
 
   app.get("/api/settings", async (c) =>
