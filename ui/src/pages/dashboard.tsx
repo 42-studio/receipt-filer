@@ -1,10 +1,11 @@
 import type { ListResponse, ReceiptResponse, ReceiptRow } from "@api";
 import { dashboardStats } from "@stats";
-import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CircleCheckIcon, FileQuestionIcon, InboxIcon, OctagonAlertIcon, SplitIcon, type LucideIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CircleCheckIcon, ClockIcon, FileQuestionIcon, InboxIcon, OctagonAlertIcon, SplitIcon, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { ReceiptActions, SameLineQuestion } from "@/components/receipt-actions";
 import { ErrorAlert, usePageTitle } from "@/components/receipt-bits";
+import { Intake } from "@/components/upload";
 import { ReceiptViewer } from "@/components/receipt-viewer";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -52,7 +53,7 @@ const money = (minor: number, currency: string) => {
 
 export function DashboardPage() {
   usePageTitle("Dashboard");
-  const { data, error, loading, reload } = useApi<ListResponse>("/api/receipts");
+  const { data, error, loading, reload } = useApi<ListResponse>("/api/receipts", { poll: true });
   const receipts = data?.receipts ?? [];
   const reading = receipts.filter((r) => r.stage === "reading");
 
@@ -69,10 +70,10 @@ export function DashboardPage() {
       {loading && (
         <div className="space-y-6">
           <Skeleton className="h-24 w-full rounded-xl" />
-          <div className="flex flex-wrap gap-6"><Skeleton className="h-[28rem] flex-[999_1_560px] rounded-xl" /><Skeleton className="h-[28rem] flex-[1_1_300px] rounded-xl" /></div>
+          <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]"><Skeleton className="h-[28rem] rounded-xl" /><Skeleton className="h-[28rem] rounded-xl" /></div>
         </div>
       )}
-      {data && receipts.length === 0 && <Empty />}
+      {data && receipts.length === 0 && <div className="space-y-3"><Empty /><Intake /></div>}
       {data && receipts.length > 0 && <Dashboard receipts={receipts} reading={reading} />}
     </>
   );
@@ -90,20 +91,29 @@ function Dashboard({ receipts, reading }: { receipts: ReceiptRow[]; reading: Rec
     setSel({ id: needs[j].id, pos: j });
   };
   const waiting = receipts.filter((r) => r.stage === "waiting");
+  const now = new Date();
+  const since = now.getTime() - RECENT_DAYS * 86_400_000;
+  const filed = receipts
+    .filter((r) => r.stage === "filed" && r.filedAt && Date.parse(r.filedAt) >= since)
+    .sort((a, b) => b.filedAt!.localeCompare(a.filedAt!));
   const duplicates = receipts.filter((r) => r.stage === "duplicate");
 
   return (
     <div className="space-y-8">
       <Headline receipts={receipts} needs={needs.length} />
-      <div className="flex flex-wrap items-start gap-6">
-        {needs.length ? <UpNext items={needs} index={index} onSelect={select} /> : <AllClear />}
-        <aside aria-label="Everything else" className="flex min-w-0 flex-[1_1_300px] flex-col gap-4">
-          {reading.length > 0 && <ReadingCard items={reading} />}
-          {waiting.length > 0 && <WaitingCard items={waiting} />}
-          <MonthCard receipts={receipts} />
-          <WeeklyTile receipts={receipts} />
+      {/* Wide: the main tile with the numbers under it, and the feed beside both. Narrow: tile, feed, then numbers. */}
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem] lg:grid-rows-[auto_1fr]">
+        <div className="min-w-0 lg:col-start-1 lg:row-start-1">
+          {needs.length ? <UpNext items={needs} index={index} onSelect={select} /> : <AllClear />}
+        </div>
+        <aside aria-label="Everything else" className="flex min-w-0 flex-col gap-4 lg:col-start-2 lg:row-span-2 lg:row-start-1">
+          <Pipeline reading={reading} waiting={waiting} filed={filed} now={now} />
           {duplicates.length > 0 && <DuplicateLine items={duplicates} />}
         </aside>
+        <div className="grid min-w-0 gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] lg:col-start-1 lg:row-start-2">
+          <MonthCard receipts={receipts} />
+          <WeeklyTile receipts={receipts} />
+        </div>
       </div>
     </div>
   );
@@ -148,7 +158,7 @@ const sentence = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 function UpNext({ items, index, onSelect }: { items: ReceiptRow[]; index: number; onSelect: (i: number) => void }) {
   const total = items.length;
   return (
-    <section aria-labelledby="up-next" className="min-w-0 flex-[999_1_560px] overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10">
+    <section aria-labelledby="up-next" className="min-w-0 overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10">
       <div className="flex items-center gap-3 border-b px-5 py-3">
         <h2 id="up-next" className="text-sm font-semibold">Up next</h2>
         <span className="text-sm text-muted-foreground" aria-live="polite">{total === 1 ? "The only one that needs you" : `${index + 1} of ${total} that need you`}</span>
@@ -264,16 +274,105 @@ function Gallery({ items, index, onSelect }: { items: ReceiptRow[]; index: numbe
   );
 }
 
-function RailCard({ title, aside, className, children }: { title: string; aside?: ReactNode; className?: string; children: ReactNode }) {
+function RailCard({ title, count, aside, className, children }: { title: string; count?: number; aside?: ReactNode; className?: string; children: ReactNode }) {
   return (
     <section aria-label={title} className={cn("rounded-xl bg-card p-4 ring-1 ring-foreground/10", className)}>
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <h2 className="flex items-center gap-2 text-sm font-semibold">{title}</h2>
-        {aside && <span className="text-xs text-muted-foreground">{aside}</span>}
+      <div className="mb-2 flex items-center gap-2">
+        <h2 className="text-sm font-semibold">{title}</h2>
+        {!!count && <span className="rounded-full bg-muted px-2 text-xs font-medium text-muted-foreground tabular-nums">{count}</span>}
+        {aside && <span className="ml-auto text-xs text-muted-foreground">{aside}</span>}
       </div>
       {children}
     </section>
   );
+}
+
+const RECENT_DAYS = 30;
+
+/**
+ * The side feed, top to bottom the way a receipt moves: the two ways in (upload, email), then one card per stage.
+ * Under each, a faint well, as if receipts drop through a hole into the next. "Reading now" always shows; the cards
+ * after it show only when they have something in them.
+ */
+function Pipeline({ reading, waiting, filed, now }: { reading: ReceiptRow[]; waiting: ReceiptRow[]; filed: ReceiptRow[]; now: Date }) {
+  return (
+    <div className="flex flex-col">
+      <Intake />
+      {/* centres of the intake row: upload, then a 12px gap and the 60px email icon (Intake) */}
+      <Gap height={36}>
+        <Well left="calc((100% - 72px) / 2)" />
+        <Well left="calc(100% - 30px)" mail />
+      </Gap>
+      <ReadingCard items={reading} />
+      {waiting.length > 0 && <StageWell lift={reading.length > CAP} tone="drop-well-blue" />}
+      {waiting.length > 0 && <WaitingCard items={waiting} />}
+      {filed.length > 0 && <StageWell lift={(waiting.length || reading.length) > CAP} />}
+      {filed.length > 0 && <FiledCard items={filed} now={now} />}
+    </div>
+  );
+}
+
+/** The gap between two stage cards, with one well in the middle. `lift` starts it on the card above's border, under its "+N more" pill. */
+function StageWell({ lift, tone }: { lift: boolean; tone?: string }) {
+  return (
+    <Gap height={32} lift={lift}>
+      <Well left="50%" className={tone} />
+    </Gap>
+  );
+}
+
+/**
+ * The space between two cards that the wells sit in. It clips what falls, so slips come out of the card above's
+ * edge and go into the next card's. `lift` (13px: half a "+N more" pill) starts it on the card above's border.
+ */
+function Gap({ height, lift = false, children }: { height: number; lift?: boolean; children: ReactNode }) {
+  const h = height + (lift ? 13 : 0);
+  return (
+    <div className={cn("relative overflow-hidden", lift && "-mt-[13px]")} style={{ height: h, "--fall": `${h + 12}px` } as React.CSSProperties} aria-hidden>
+      {children}
+    </div>
+  );
+}
+
+/**
+ * A soft beam of light under a card, as if from a hole in it, widening as it fades, with slips dropping through:
+ * paper, or envelopes under the email icon. Decorative; with reduced motion only the light shows (index.css).
+ */
+function Well({ left, className, mail = false }: { left: string; className?: string; mail?: boolean }) {
+  return (
+    <span className={cn("drop-well absolute inset-y-0 w-16 -translate-x-1/2", className)} style={{ left }}>
+      <span className="drop-beam absolute inset-0" />
+      {DROPS.map((d, i) => (
+        <span key={i} className="drop-fall" style={{ left: d.x, animationDelay: `${i * 0.9 + (mail ? 0.45 : 0)}s`, "--dx": d.dx, "--r0": d.r0, "--r1": d.r1, "--dur": mail ? "2.9s" : "2.6s" } as React.CSSProperties}>
+          <span className={mail ? "drop-env" : "drop-slip"} />
+        </span>
+      ))}
+    </span>
+  );
+}
+
+// Where each slip leaves the hole (the top of the 64px beam is its middle 40%, 19–45px), how far it drifts and how
+// it turns. Start and drift keep a whole slip inside the beam as it widens.
+const DROPS = [
+  { x: "44%", dx: "-9px", r0: "-6deg", r1: "-24deg" },
+  { x: "52%", dx: "3px", r0: "4deg", r1: "14deg" },
+  { x: "58%", dx: "9px", r0: "-4deg", r1: "22deg" },
+];
+
+/** A row's stage icon, the same size as the printing receipt so the rows line up. */
+function StageIcon({ icon: Icon, className }: { icon: LucideIcon; className: string }) {
+  return <span className={cn("grid size-9 shrink-0 place-items-center rounded-lg", className)} aria-hidden><Icon className="size-4" /></span>;
+}
+
+/** "Today", "Yesterday", a weekday in the last week, else a date. */
+function filedWhen(iso: string, now: Date) {
+  const d = new Date(iso);
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((day(now) - day(d)) / 86_400_000);
+  if (days <= 0) return "Today";
+  if (days === 1) return "Yesterday";
+  if (days < 7) return d.toLocaleDateString("en-GB", { weekday: "long" });
+  return d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 }
 
 const CAP = 3;
@@ -328,10 +427,13 @@ function ReadingCard({ items }: { items: ReceiptRow[] }) {
       </div>
     </li>
   );
+  if (!items.length) {
+    return <RailCard title="Reading now"><p className="text-sm text-muted-foreground">Nothing being read. New receipts show here.</p></RailCard>;
+  }
   return (
     <PillFrame {...frame}>
     <div className="reading-frame rounded-[calc(var(--radius-xl)+1px)] p-px">
-      <RailCard title="Reading now" aside={items.length} className="ring-0">
+      <RailCard title="Reading now" count={items.length} className="ring-0">
         <ul className="space-y-3">{head.map(row)}</ul>
         {rest.length > 0 && <Collapse open={open}><ul className="space-y-3 pt-3">{rest.map((r, i) => row(r, i + CAP))}</ul></Collapse>}
       </RailCard>
@@ -363,8 +465,9 @@ function WaitingCard({ items }: { items: ReceiptRow[] }) {
   const nav = useReceiptNav();
   const { head, rest, open, frame } = useCapped(items);
   const row = (r: ReceiptRow) => (
-    <li key={r.id} className="flex items-start justify-between gap-3 py-2.5">
-      <div className="min-w-0">
+    <li key={r.id} className="flex items-center gap-3 py-2.5">
+      <StageIcon icon={ClockIcon} className="bg-muted text-muted-foreground" />
+      <div className="min-w-0 flex-1">
         <Link {...nav.link(r.id)} className="block truncate text-sm font-medium underline-offset-4 hover:underline">{r.title}</Link>
         <p className="text-xs text-muted-foreground">{WAIT_HINT[r.state]}</p>
       </div>
@@ -373,7 +476,30 @@ function WaitingCard({ items }: { items: ReceiptRow[] }) {
   );
   return (
     <PillFrame {...frame}>
-    <RailCard title="Waiting" aside="nothing to do">
+    <RailCard title="Waiting" count={items.length} aside="nothing to do">
+      <ul className="-mb-2.5 divide-y [&>li:first-child]:pt-1">{head.map(row)}</ul>
+      {rest.length > 0 && <Collapse open={open}><ul className="mt-2.5 divide-y border-t">{rest.map(row)}</ul></Collapse>}
+    </RailCard>
+    </PillFrame>
+  );
+}
+
+function FiledCard({ items, now }: { items: ReceiptRow[]; now: Date }) {
+  const nav = useReceiptNav();
+  const { head, rest, open, frame } = useCapped(items);
+  const row = (r: ReceiptRow) => (
+    <li key={r.id} className="flex items-center gap-3 py-2.5">
+      <StageIcon icon={CheckIcon} className="bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400" />
+      <div className="min-w-0 flex-1">
+        <Link {...nav.link(r.id)} className="block truncate text-sm font-medium underline-offset-4 hover:underline">{r.title}</Link>
+        <p className="text-xs text-muted-foreground">{filedWhen(r.filedAt!, now)} · {r.pinnedBy === "manual" ? "you chose the line" : "by itself"}</p>
+      </div>
+      <span className="shrink-0 text-sm font-medium tabular-nums">{r.amount}</span>
+    </li>
+  );
+  return (
+    <PillFrame {...frame}>
+    <RailCard title="Recently filed" count={items.length} aside={<Link to="/queue?view=filed" className="underline underline-offset-4 hover:text-foreground">All filed</Link>}>
       <ul className="-mb-2.5 divide-y [&>li:first-child]:pt-1">{head.map(row)}</ul>
       {rest.length > 0 && <Collapse open={open}><ul className="mt-2.5 divide-y border-t">{rest.map(row)}</ul></Collapse>}
     </RailCard>
@@ -413,7 +539,7 @@ function DuplicateLine({ items }: { items: ReceiptRow[] }) {
 
 function AllClear() {
   return (
-    <section aria-label="Up next" className="flex min-w-0 flex-[999_1_560px] flex-col items-center justify-center gap-2 rounded-xl bg-card px-6 py-16 text-center ring-1 ring-foreground/10">
+    <section aria-label="Up next" className="flex min-w-0 flex-col items-center justify-center gap-2 rounded-xl bg-card px-6 py-16 text-center ring-1 ring-foreground/10">
       <CircleCheckIcon className="size-10 text-emerald-600 dark:text-emerald-400" aria-hidden />
       <h2 className="text-lg font-semibold">All caught up</h2>
       <p className="max-w-sm text-sm text-muted-foreground">Nothing needs you. The rest file themselves once the bank and FreeAgent catch up.</p>
@@ -426,9 +552,7 @@ function Empty() {
     <div className="flex flex-col items-center gap-2 rounded-xl bg-card px-4 py-16 text-center ring-1 ring-foreground/10">
       <InboxIcon className="size-8 text-muted-foreground" aria-hidden />
       <p className="font-medium">No receipts yet</p>
-      <p className="max-w-sm text-sm text-muted-foreground">
-        Forward a receipt email to the address on the <Link to="/settings" className="underline underline-offset-4">Settings</Link> page.
-      </p>
+      <p className="max-w-sm text-sm text-muted-foreground">Upload a receipt, or forward a receipt email to the address below.</p>
     </div>
   );
 }

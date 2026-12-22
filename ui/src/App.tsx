@@ -3,6 +3,7 @@ import { lazy, Suspense, useEffect, useRef } from "react";
 import { flushSync } from "react-dom";
 import { Link, Route, Routes, useLocation, useNavigate } from "react-router";
 import { Toaster } from "@/components/ui/sonner";
+import { UploadButton, UploadProvider } from "@/components/upload";
 import { cn } from "@/lib/utils";
 import { MatchDialog } from "@/dialogs/match-dialog";
 import { ReceiptDialog } from "@/dialogs/receipt-dialog";
@@ -64,6 +65,7 @@ export default function App() {
   }, [pathname]);
 
   return (
+    <UploadProvider>
     <div className="min-h-svh bg-muted/40">
       <a href="#main" className="sr-only rounded-md bg-background text-sm font-medium shadow focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:px-3 focus:py-2">Skip to content</a>
       <header className="sticky top-0 z-10 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80">
@@ -78,6 +80,7 @@ export default function App() {
               <Link key={to} to={to} onClick={swipeTo(to)} className={navClass(on(pathname))} aria-current={on(pathname) ? "page" : undefined}>{label}</Link>
             ))}
           </nav>
+          <UploadButton />
         </div>
       </header>
       <main id="main" ref={main} tabIndex={-1} className="mx-auto max-w-5xl px-4 py-6 pb-16 outline-none">
@@ -97,5 +100,6 @@ export default function App() {
       <Toaster position="bottom-right" richColors />
       {DevPanel && <Suspense fallback={null}><DevPanel /></Suspense>}
     </div>
+    </UploadProvider>
   );
 }

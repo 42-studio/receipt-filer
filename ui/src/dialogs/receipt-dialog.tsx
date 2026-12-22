@@ -16,7 +16,7 @@ const when = (iso: string) => iso.slice(0, 16).replace("T", " ");
 export function ReceiptDialog() {
   const { id } = useParams();
   const nav = useReceiptNav();
-  const { data, error } = useApi<ReceiptResponse>(`/api/receipts/${id}`);
+  const { data, error } = useApi<ReceiptResponse>(`/api/receipts/${id}`, { poll: true });
   usePageTitle(data?.receipt.title ?? (error ? "Not found" : undefined));
   const r = data?.receipt;
 
@@ -66,9 +66,11 @@ function Body({ data: { receipt: r, files, events } }: { data: ReceiptResponse }
               <Field k="Total"><span className="font-medium tabular-nums">{r.amount}</span></Field>
               <Field k="Receipt date">{r.receiptDate ?? "–"}</Field>
               <Field k="Confidence">{r.confidence ?? "–"}</Field>
-              <Field k="Email subject">{r.subject ?? "–"}</Field>
-              <Field k="From">{r.sender ?? "–"}</Field>
-              <Field k="Received">{r.received}</Field>
+              {r.source === "upload" ? <Field k="Uploaded file">{r.subject ?? "–"}</Field> : <>
+                <Field k="Email subject">{r.subject ?? "–"}</Field>
+                <Field k="From">{r.sender ?? "–"}</Field>
+              </>}
+              <Field k={r.source === "upload" ? "Uploaded" : "Received"}>{r.received}</Field>
               <Field k="Bank line">{r.pinnedLine ? <><code className="text-xs break-all">{r.pinnedLine}</code> <span className="text-muted-foreground">({r.pinnedBy === "manual" ? "matched by hand" : "matched automatically"})</span></> : "none"}</Field>
               {r.duplicateOf && <Field k="Duplicate of"><Link {...nav.link(r.duplicateOf)} replace className="underline underline-offset-4">the earlier receipt</Link></Field>}
             </dl>

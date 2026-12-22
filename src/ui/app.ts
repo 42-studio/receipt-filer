@@ -1,6 +1,8 @@
 import { Hono, type Context } from "hono";
 import { addEvent, deleteReceipt, getReceipt, getSetting, listEvents, listFiles, listReceipts, mergeInto, pin, releaseClaim, unpin, updateReceipt, usedLines, type Receipt, type State, type StoredFile } from "../db";
-import { MANUAL_MATCH_DAYS, type Env } from "../env";
+import { storeReceipt } from "../email/handler";
+import { receiptType } from "../email/parse";
+import { MANUAL_MATCH_DAYS, MAX_FILE_BYTES, type Env } from "../env";
 import * as freeagent from "../freeagent/client";
 import { FreeAgentAuthError, FreeAgentUnavailable } from "../freeagent/client";
 import { rateToGbp } from "../match/fx";
@@ -8,7 +10,7 @@ import { decide } from "../match/matcher";
 import { runMatcher } from "../match/run";
 import { readReceipt } from "../read/reader";
 import { accessJwtEmail, fetchCerts, type Certs } from "./access";
-import type { Action, EmailInfo, Stage, FileInfo, ListResponse, MatchResponse, MergeResponse, ReceiptDetail, ReceiptResponse, ReceiptRow, SettingsResponse, Tone } from "./api-types";
+import type { Action, EmailInfo, Stage, FileInfo, ListResponse, MatchResponse, MergeResponse, ReceiptDetail, ReceiptResponse, ReceiptRow, SettingsResponse, Tone, UploadResponse } from "./api-types";
 
 export interface AppDeps {
   fa: Pick<typeof freeagent, "listBankLines" | "getBankLine" | "authoriseUrl" | "exchangeCode" | "isConnected">;
@@ -87,6 +89,7 @@ const row = (r: Receipt, sameLine: ReceiptRow["sameLine"] = []): ReceiptRow => (
   primary: sameLine.length ? { action: "merge", label: "Yes, merge" } : (PRIMARY[r.state] ?? null),
   matchLabel: sameLine.length ? "No, pick a line" : r.state === "waiting_explanation" ? "Change bank line" : "Match by hand", duplicateOf: r.duplicateOf,
   totalMinor: r.totalMinor, currency: r.currency, filedAt: r.filedAt, pinnedBy: r.pinnedBy, sameLine,
+  source: r.sender === null ? "upload" : "email", // every email receipt has its sender, even one that could not be parsed
 });
 const detail = (r: Receipt, sameLine: ReceiptRow["sameLine"] = []): ReceiptDetail => ({
   ...row(r, sameLine), receiptDate: r.receiptDate, confidence: r.confidence === null ? null : `${r.confidence.toFixed(2)} (${r.inputKind ?? "?"})`,
@@ -162,6 +165,21 @@ export function createApp(partial: Partial<AppDeps> = {}) {
   app.get("/api/receipts", async (c) => {
     const all = await listReceipts(c.env.DB);
     return c.json({ receipts: all.map((r) => row(r, sameLineOf(r, all))) } satisfies ListResponse);
+  });
+
+  // One file per request, so a big batch cannot time out and one refused file does not stop the rest.
+  // The same types and size limit as an email attachment; no logo filter, as the owner picked this file.
+  app.post("/api/receipts", async (c) => {
+    const file = (await c.req.parseBody().catch(() => ({} as Record<string, unknown>))).file;
+    if (!(file instanceof File)) return fail(c, 400, "Choose a file to upload.");
+    const name = file.name.trim() || "upload";
+    const type = receiptType({ filename: name, contentType: file.type || "application/octet-stream" });
+    if (!type) return fail(c, 400, `${name} is not a PDF or an image. Upload a PDF, JPEG, PNG, GIF, WebP or HEIC file.`);
+    if (file.size > MAX_FILE_BYTES) return fail(c, 400, `${name} is over the 5 MB limit. Make it smaller and upload it again.`);
+    const data = new Uint8Array(await file.arrayBuffer());
+    const { id, read } = await storeReceipt(c.env, { messageId: null, emailDate: null, sender: null, subject: name, body: null, bodyIsHtml: false }, [{ filename: name, contentType: type, data }]);
+    if (read) c.executionCtx.waitUntil(d.read(c.env, id).then(() => d.runMatcher(c.env, id)).catch((e) => console.error("after-upload run failed", e))); // the cron run retries
+    return c.json({ receipt: detail((await getReceipt(c.env.DB, id))!) } satisfies UploadResponse, 201);
   });
 
   app.get("/api/settings", async (c) =>

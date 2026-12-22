@@ -41,7 +41,7 @@ function useEdgeFade() {
 export function QueuePage() {
   usePageTitle("Queue");
   const fade = useEdgeFade();
-  const { data, error, loading } = useApi<ListResponse>("/api/receipts");
+  const { data, error, loading } = useApi<ListResponse>("/api/receipts", { poll: true });
   const nav = useReceiptNav();
   // The view and search live in the URL, so Back returns to the same list.
   const [params, setParams] = useSearchParams();

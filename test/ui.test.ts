@@ -1,10 +1,11 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, expect, it, vi } from "vitest";
-import { addFile, createReceipt, getReceipt, getSetting, listEvents, listFiles, pin, setSetting, updateReceipt, type Receipt } from "../src/db";
+import { addFile, createReceipt, getReceipt, getSetting, listEvents, listFiles, listReceipts, pin, setSetting, updateReceipt, type Receipt } from "../src/db";
+import { storeReceipt } from "../src/email/handler";
 import type { Env } from "../src/env";
 import { FreeAgentUnavailable, pickExplanation, type BankLine } from "../src/freeagent/client";
 import { runMatcher } from "../src/match/run";
-import type { ListResponse, MatchResponse, MergeResponse, ReceiptResponse, SettingsResponse } from "../src/ui/api-types";
+import type { ErrorResponse, ListResponse, MatchResponse, MergeResponse, ReceiptResponse, SettingsResponse, UploadResponse } from "../src/ui/api-types";
 import { createApp, type AppDeps } from "../src/ui/app";
 
 const OWNER = "owner@example.com";
@@ -35,18 +36,27 @@ function setup(lines: BankLine[] = [line(1)]) {
   const match = (e: Env, id: string) => runMatcher(e, { fa, rate: async () => 1, notify: vi.fn(async () => {}), now: () => NOW, read: read as never, convert: async (_e, x) => x }, id);
   const deps: AppDeps = { fa, read, runMatcher: match, rate: async () => 1, certs: async (url) => { f.certUrls.push(url); return { keys: f.keys }; } };
   const app = createApp(deps);
-  const ctx = (email: string | null | undefined) => ({ waitUntil() {}, passThroughOnException() {}, ...(email === undefined ? {} : { access: { aud: "aud", getIdentity: async () => (email === null ? undefined : { email }) } }) }) as unknown as ExecutionContext;
-  const call = (path: string, o: { method?: string; email?: string | null; noAccess?: boolean; jwt?: string; origin?: string | null; json?: unknown; e?: Env } = {}) => {
+  const pending: Promise<unknown>[] = []; // work the route hands to waitUntil, so a test can wait for it
+  const ctx = (email: string | null | undefined) => ({ waitUntil: (p: Promise<unknown>) => void pending.push(p), passThroughOnException() {}, ...(email === undefined ? {} : { access: { aud: "aud", getIdentity: async () => (email === null ? undefined : { email }) } }) }) as unknown as ExecutionContext;
+  const call = (path: string, o: { method?: string; email?: string | null; noAccess?: boolean; jwt?: string; origin?: string | null; json?: unknown; form?: FormData; e?: Env } = {}) => {
     const method = o.method ?? "GET";
     const headers: Record<string, string> = {};
     if (o.jwt !== undefined) headers["Cf-Access-Jwt-Assertion"] = o.jwt;
     if (method !== "GET" && o.origin !== null) headers.Origin = o.origin ?? "http://localhost";
     if (o.json !== undefined) headers["Content-Type"] = "application/json";
-    return app.request(path, { method, headers, ...(o.json !== undefined ? { body: JSON.stringify(o.json) } : {}), redirect: "manual" }, o.e ?? E, ctx(o.noAccess || o.jwt !== undefined ? undefined : (o.email === undefined ? OWNER : o.email)));
+    const body = o.json !== undefined ? JSON.stringify(o.json) : o.form;
+    return app.request(path, { method, headers, ...(body !== undefined ? { body } : {}), redirect: "manual" }, o.e ?? E, ctx(o.noAccess || o.jwt !== undefined ? undefined : (o.email === undefined ? OWNER : o.email)));
   };
   const json = async <T = any>(path: string, o?: Parameters<typeof call>[1]) => (await (await call(path, o)).json()) as T;
   const matchLine = (id: string, url: string) => call(`/api/receipts/${id}/match`, { method: "POST", json: { line: url } });
-  return { call, json, matchLine, f, fa, read, calls };
+  // A random file, so no two uploads in a test are duplicates by accident.
+  const upload = (name: string, type: string, data: Uint8Array = crypto.getRandomValues(new Uint8Array(64)), o: Parameters<typeof call>[1] = {}) => {
+    const form = new FormData();
+    form.append("file", new File([data], name, { type }));
+    return call("/api/receipts", { method: "POST", form, ...o });
+  };
+  const settle = async () => { while (pending.length) await pending.shift(); };
+  return { call, json, matchLine, upload, settle, f, fa, read, calls };
 }
 
 async function make(o: Partial<Receipt> = {}, fileCount = 1) {
@@ -134,12 +144,15 @@ it("fails closed when OWNER_EMAIL is blank", async () => {
 });
 
 it("refuses a change from another origin", async () => {
-  const { call } = setup();
+  const { call, upload } = setup();
   const r = await make({ state: "could_not_read" });
   expect((await call(`/api/receipts/${r.id}`, { method: "DELETE", origin: "https://evil.example.com" })).status).toBe(403);
   expect((await call(`/api/receipts/${r.id}`, { method: "DELETE", origin: null })).status).toBe(403);
   expect((await call(`/api/receipts/${r.id}/retry`, { method: "POST", origin: "https://evil.example.com" })).status).toBe(403);
   expect(await get(r.id)).toBeTruthy();
+  expect((await upload("r.pdf", "application/pdf", undefined, { origin: "https://evil.example.com" })).status).toBe(403);
+  expect((await upload("r.pdf", "application/pdf", undefined, { origin: null })).status).toBe(403);
+  expect(await listReceipts(env.DB)).toHaveLength(1);
   expect((await call(`/api/receipts/${r.id}`, { method: "DELETE" })).status).toBe(200);
 });
 
@@ -600,4 +613,74 @@ it("serves the email body sandboxed: no script, no network, framed only by the a
   await updateReceipt(env.DB, r.id, { body: null });
   expect((await call(`/api/receipts/${r.id}/body`)).status).toBe(404);
   expect((await call(`/api/receipts/${r.id}/body`, { noAccess: true })).status).toBe(403);
+});
+
+it("refuses an upload from anyone but the owner, and stores nothing", async () => {
+  const { upload, read } = setup();
+  const stored = async () => (await env.FILES.list()).objects.length;
+  const before = await stored();
+  expect((await upload("r.pdf", "application/pdf", undefined, { email: "someone-else@example.com" })).status).toBe(403);
+  expect((await upload("r.pdf", "application/pdf", undefined, { email: null })).status).toBe(403);
+  expect(await listReceipts(env.DB)).toHaveLength(0);
+  expect(await stored()).toBe(before);
+  expect(read).not.toHaveBeenCalled();
+});
+
+it("an uploaded file becomes a receipt that is read, matched and filed like an emailed one", async () => {
+  const { upload, settle, call, json, read, f } = setup();
+  const data = crypto.getRandomValues(new Uint8Array(64));
+  const res = await upload("acme-invoice.pdf", "application/pdf", data);
+  expect(res.status).toBe(201);
+  const { receipt } = (await res.json()) as UploadResponse;
+  expect(receipt).toMatchObject({ source: "upload", subject: "acme-invoice.pdf", sender: null });
+  const [file] = await listFiles(env.DB, receipt.id);
+  expect(file).toMatchObject({ filename: "acme-invoice.pdf", contentType: "application/pdf", size: 64 });
+  const served = await call(`/api/receipts/${receipt.id}/files/${file!.id}`);
+  expect(served.headers.get("content-disposition")).toBe("inline");
+  expect(new Uint8Array(await served.arrayBuffer())).toEqual(data);
+  await settle();
+  expect(read).toHaveBeenCalledWith(expect.anything(), receipt.id);
+  expect(await get(receipt.id)).toMatchObject({ state: "filed" });
+  expect(f.attached).toEqual([`${BASE}/bank_transaction_explanations/1`]);
+  const { receipts } = await json<ListResponse>("/api/receipts");
+  expect(receipts[0]).toMatchObject({ source: "upload" });
+  expect((await make()).sender).toBe("shop@example.com");
+  expect((await json<ListResponse>("/api/receipts")).receipts.map((r) => r.source).sort()).toEqual(["email", "upload"]);
+});
+
+it("each file in a batch becomes its own receipt, and a refused one does not stop the rest", async () => {
+  const { upload, settle } = setup([]);
+  const results = [];
+  for (const [name, type, size] of [["a.pdf", "application/pdf", 64], ["notes.txt", "text/plain", 64], ["big.pdf", "application/pdf", 5_000_001], ["photo.jpg", "image/jpeg", 64], ["IMG_1.HEIC", "", 64]] as const) {
+    results.push(await upload(name, type, new Uint8Array(size).map((_x, i) => (i * 7 + name.length) % 256)));
+  }
+  expect(results.map((r) => r.status)).toEqual([201, 400, 400, 201, 201]);
+  expect(((await results[1]!.json()) as ErrorResponse).error).toBe("notes.txt is not a PDF or an image. Upload a PDF, JPEG, PNG, GIF, WebP or HEIC file.");
+  expect(((await results[2]!.json()) as ErrorResponse).error).toBe("big.pdf is over the 5 MB limit. Make it smaller and upload it again.");
+  await settle();
+  const all = await listReceipts(env.DB);
+  expect(all.map((r) => r.subject).sort()).toEqual(["IMG_1.HEIC", "a.pdf", "photo.jpg"]);
+  // a small image is kept: the logo filter is for email only
+  const heic = all.find((r) => r.subject === "IMG_1.HEIC")!;
+  expect((await listFiles(env.DB, heic.id))[0]).toMatchObject({ contentType: "image/heic", size: 64 });
+});
+
+it("refuses an upload with no file", async () => {
+  const { call } = setup();
+  const res = await call("/api/receipts", { method: "POST", form: new FormData() });
+  expect(res.status).toBe(400);
+  expect(((await res.json()) as ErrorResponse).error).toBe("Choose a file to upload.");
+  expect(await listReceipts(env.DB)).toHaveLength(0);
+});
+
+it("an uploaded file that came in by email shows as a duplicate and is not read", async () => {
+  const { upload, settle, read } = setup();
+  const data = crypto.getRandomValues(new Uint8Array(64));
+  const emailed = await storeReceipt(env as Env, { messageId: "m1", emailDate: null, sender: "shop@example.com", subject: "Your receipt", body: "", bodyIsHtml: false }, [{ filename: "r.pdf", contentType: "application/pdf", data }], [], async () => {});
+  const res = await upload("downloaded.pdf", "application/pdf", data);
+  expect(res.status).toBe(201);
+  const { receipt } = (await res.json()) as UploadResponse;
+  expect(receipt).toMatchObject({ state: "duplicate", duplicateOf: emailed.id, stage: "duplicate" });
+  await settle();
+  expect(read).not.toHaveBeenCalled();
 });

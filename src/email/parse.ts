@@ -62,7 +62,7 @@ export async function parseEmail(raw: ArrayBuffer): Promise<ParsedEmail> {
 }
 
 // Normalises octet-stream attachments by extension; returns null when the type is not accepted.
-function receiptType(a: Attachment): string | null {
+export function receiptType(a: Pick<Attachment, "filename" | "contentType">): string | null {
   const lower = a.contentType.toLowerCase();
   const type = ALIASES[lower] ?? lower;
   if (ACCEPTED.has(type)) return type;

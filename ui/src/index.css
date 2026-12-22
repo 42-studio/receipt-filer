@@ -166,6 +166,36 @@
 .progress-sweep { animation: reading-sweep 1.4s ease-in-out infinite; }
 .reading-dots::after { content: "..."; display: inline-block; width: 1.2em; text-align: left; animation: reading-dots 1.2s steps(1) infinite; }
 
+/* The dashboard feed's wells: light from a hole under a card, widening as it fades, with receipts dropping through
+   it into the next card. --fall is set by the gap (dashboard.tsx). */
+.drop-beam {
+  background: linear-gradient(to bottom, color-mix(in oklch, var(--foreground) 9%, transparent), transparent);
+  clip-path: polygon(30% 0, 70% 0, 100% 100%, 0 100%);
+}
+.drop-well-blue .drop-beam { background: linear-gradient(to bottom, color-mix(in oklch, var(--color-blue-500) 16%, transparent), transparent); }
+/* Two moves, so the path curves: the holder falls, speeding up like a dropped thing (ease-in, no slowing at the end),
+   while the slip inside drifts sideways (--dx) and turns, fast at first then easing off. */
+@keyframes drop-fall { from { transform: translateY(0); } to { transform: translateY(var(--fall, 48px)); } }
+@keyframes drop-drift { from { transform: translateX(0) rotate(var(--r0, -8deg)); } to { transform: translateX(var(--dx, 0)) rotate(var(--r1, 10deg)); } }
+.drop-fall { position: absolute; top: -12px; animation: drop-fall var(--dur, 2.6s) cubic-bezier(0.5, 0, 1, 1) infinite backwards; }
+.drop-slip, .drop-env {
+  display: block; border-radius: 1.5px; background-color: var(--card);
+  box-shadow: 0 0 0 1px color-mix(in oklch, var(--foreground) 28%, transparent), 0 1px 2px rgb(0 0 0 / 0.08);
+  animation: drop-drift var(--dur, 2.6s) cubic-bezier(0, 0, 0.4, 1) infinite backwards;
+  animation-delay: inherit;
+}
+.drop-slip { position: relative; width: 7px; height: 9px; margin-left: -3.5px; }
+/* a slip of paper: two printed lines */
+.drop-slip::after { content: ""; position: absolute; inset: 2.5px 1.5px auto; height: 1px; background: color-mix(in oklch, var(--foreground) 30%, transparent); box-shadow: 0 2px 0 color-mix(in oklch, var(--foreground) 15%, transparent); }
+/* an envelope: its flap as a V */
+.drop-env {
+  width: 11px; height: 8px; margin-left: -5.5px;
+  background-image:
+    linear-gradient(to bottom left, transparent 46%, color-mix(in oklch, var(--foreground) 35%, transparent) 46% 58%, transparent 58%),
+    linear-gradient(to bottom right, transparent 46%, color-mix(in oklch, var(--foreground) 35%, transparent) 46% 58%, transparent 58%);
+  background-size: 50% 100%; background-position: left top, right top; background-repeat: no-repeat;
+}
+
 /* A receipt feeding out of a till printer: it slides down from the slot, a scan line reads it, it feeds again. */
 @keyframes receipt-feed {
   0% { transform: translateY(-100%); opacity: 1; }
@@ -214,5 +244,6 @@ main#main { view-transition-name: page; }
   .reading-frame { animation: none; background: var(--color-blue-500); }
   .scan-line, .progress-sweep, .receipt-scan { display: none; }
   .receipt-paper { animation: none; }
+  .drop-fall { display: none; }
   .reading-dots::after { animation: none; content: "..."; }
 }
