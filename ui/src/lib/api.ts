@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -23,15 +23,21 @@ const CHANGED = "receipts:changed";
 // Deferred: a dialog that just closed itself must unmount before the views reload.
 export const notifyChanged = () => setTimeout(() => window.dispatchEvent(new Event(CHANGED)));
 
+const POLL_MS = 30_000;
+
 /**
  * Loads a GET endpoint; reload() fetches it again, keeping the old data on screen meanwhile. Reloads after notifyChanged().
+ * `poll` also reloads every 30 seconds while the tab is in view, and at once when you come back to it, so a change
+ * made elsewhere (a new email, the 15-minute filing run) shows without a page reload.
  * Data and errors belong to the path they came from: a new path shows nothing (loading) until its own answer arrives.
  */
-export function useApi<T>(path: string, { live = true }: { live?: boolean } = {}) {
+export function useApi<T>(path: string, { live = true, poll = false }: { live?: boolean; poll?: boolean } = {}) {
   const [result, setResult] = useState<{ path: string; data: T | null; error: ApiError | null }>({ path, data: null, error: null });
   const [tick, setTick] = useState(0);
+  const loadingNow = useRef(false);
   useEffect(() => {
     let current = true;
+    loadingNow.current = true;
     api<T>(path).then(
       (d) => { if (current) setResult({ path, data: d, error: null }); },
       (e: unknown) => {
@@ -39,7 +45,7 @@ export function useApi<T>(path: string, { live = true }: { live?: boolean } = {}
         // a failed reload keeps this path's data; a failed new path shows only its error
         if (current) setResult((r) => ({ path, data: r.path === path ? r.data : null, error }));
       },
-    );
+    ).finally(() => { if (current) loadingNow.current = false; });
     return () => { current = false; };
   }, [path, tick]);
   const reload = useCallback(() => setTick((t) => t + 1), []);
@@ -48,6 +54,14 @@ export function useApi<T>(path: string, { live = true }: { live?: boolean } = {}
     window.addEventListener(CHANGED, reload);
     return () => window.removeEventListener(CHANGED, reload);
   }, [reload, live]);
+  useEffect(() => {
+    if (!poll) return;
+    // Not while a load is still out: on a slow line each poll would cancel the last, and none would ever land.
+    const check = () => { if (document.visibilityState === "visible" && !loadingNow.current) reload(); };
+    const t = setInterval(check, POLL_MS);
+    document.addEventListener("visibilitychange", check);
+    return () => { clearInterval(t); document.removeEventListener("visibilitychange", check); };
+  }, [poll, reload]);
   const mine = result.path === path;
   const data = mine ? result.data : null;
   const error = mine ? result.error : null;

@@ -1,7 +1,7 @@
-import { addEvent, addFile, createReceipt, findByMessageId, findDuplicateFile, updateReceipt } from "../db";
+import { addEvent, addFile, createReceipt, findByMessageId, findDuplicateFile, updateReceipt, type Receipt } from "../db";
 import { MAX_BODY_CHARS, type Env } from "../env";
 import { notify, senderAddress, SUBJECT_PREFIX, type Notify } from "../notify";
-import { parseEmail, selectReceiptFiles } from "./parse";
+import { parseEmail, selectReceiptFiles, type Attachment } from "./parse";
 
 const GMAIL_CONFIRMATION = "forwarding-noreply@google.com";
 
@@ -82,6 +82,17 @@ export async function handleEmail(
       : stop("no_attachment", "Email had no receipt file");
   }
 
+  const { id, read } = await storeReceipt(env, base, files, tooLarge, notifyFn);
+  if (read && next) ctx.waitUntil(next(id));
+}
+
+type Source = Pick<Receipt, "messageId" | "emailDate" | "sender" | "subject" | "body" | "bodyIsHtml">;
+
+/**
+ * Makes a receipt from accepted files: stores them in R2 with their sha256, or marks it a duplicate.
+ * Email and upload both come in here. `read` says whether it should go on to be read and matched.
+ */
+export async function storeReceipt(env: Env, base: Source, files: Attachment[], tooLarge: Attachment[] = [], notifyFn: Notify = notify): Promise<{ id: string; read: boolean }> {
   const receipt = await createReceipt(env.DB, { ...base, state: "reading", reason: null });
   for (const f of tooLarge) await addEvent(env.DB, receipt.id, `Skipped ${f.filename}: over the size limit`);
 
@@ -91,7 +102,8 @@ export async function handleEmail(
     const dups = await Promise.all(hashed.map(({ sha256 }) => findDuplicateFile(env.DB, sha256, receipt.id)));
     if (dups.every(Boolean)) {
       await updateReceipt(env.DB, receipt.id, { state: "duplicate", duplicateOf: dups[0]!.receiptId });
-      return await addEvent(env.DB, receipt.id, `Duplicate of receipt ${dups[0]!.receiptId}`);
+      await addEvent(env.DB, receipt.id, `Duplicate of receipt ${dups[0]!.receiptId}`);
+      return { id: receipt.id, read: false };
     }
 
     for (const { f, sha256 } of hashed) {
@@ -104,7 +116,8 @@ export async function handleEmail(
   } catch (e) {
     await updateReceipt(env.DB, receipt.id, { state: "could_not_read", reason: "unreadable_file" });
     await addEvent(env.DB, receipt.id, `Could not store the files: ${String(e)}`);
-    return notifyFn(env, "could_not_read", { ...receipt, state: "could_not_read", reason: "unreadable_file" });
+    await notifyFn(env, "could_not_read", { ...receipt, state: "could_not_read", reason: "unreadable_file" });
+    return { id: receipt.id, read: false };
   }
-  if (next) ctx.waitUntil(next(receipt.id));
+  return { id: receipt.id, read: true };
 }

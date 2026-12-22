@@ -41,7 +41,7 @@ function useEdgeFade() {
 export function QueuePage() {
   usePageTitle("Queue");
   const fade = useEdgeFade();
-  const { data, error, loading } = useApi<ListResponse>("/api/receipts");
+  const { data, error, loading } = useApi<ListResponse>("/api/receipts", { poll: true });
   const nav = useReceiptNav();
   // The view and search live in the URL, so Back returns to the same list.
   const [params, setParams] = useSearchParams();
@@ -58,7 +58,7 @@ export function QueuePage() {
     <>
       <PageTitle sub="Every receipt, newest open ones first.">Queue</PageTitle>
       {error && <ErrorAlert error={error} />}
-      {!error && (
+      {(data || !error) && (
         <>
           <div className="mb-4 flex flex-wrap items-center gap-3">
             {/* the border sits outside the scroller, so the fade dims the buttons and not the box */}

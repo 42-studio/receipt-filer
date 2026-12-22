@@ -27,6 +27,8 @@ export interface ReceiptRow {
   pinnedBy: "auto" | "manual" | null;
   /** Other receipts that fit this one's only bank line, so maybe the same purchase; the UI offers to merge. Filled on list and detail responses. */
   sameLine: { id: string; title: string }[];
+  /** "upload": picked by hand in the UI, so it has no sender; `subject` is the filename. */
+  source: "email" | "upload";
 }
 
 export interface ReceiptDetail extends ReceiptRow {
@@ -49,5 +51,6 @@ export interface EmailInfo { from: string | null; subject: string | null; date: 
 export interface MatchResponse { receipt: ReceiptRow; receiptDay: string; windowDays: number; lines: MatchLine[]; files: FileInfo[]; email: EmailInfo }
 /** The receipts `receipt` can merge into; `sameAmount` marks the likely same purchase, listed first. */
 export interface MergeResponse { receipt: ReceiptRow; targets: (ReceiptRow & { sameAmount: boolean })[] }
+export interface UploadResponse { receipt: ReceiptDetail }
 export interface SettingsResponse { forwardAddress: string | null; connected: boolean; baseUrl: string }
 export interface ErrorResponse { error: string }

@@ -14,11 +14,11 @@ export interface ParsedEmail {
 
 const EXT_TYPES: Record<string, string> = {
   pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg",
-  gif: "image/gif", webp: "image/webp", heic: "image/heic",
+  gif: "image/gif", webp: "image/webp", heic: "image/heic", heif: "image/heif",
 };
 const ACCEPTED = new Set(Object.values(EXT_TYPES));
 const ALIASES: Record<string, string> = { "image/jpg": "image/jpeg", "application/x-pdf": "application/pdf" };
-const TYPE_EXT: Record<string, string> = { "application/pdf": "pdf", "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/heic": "heic" };
+const TYPE_EXT: Record<string, string> = { "application/pdf": "pdf", "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/heic": "heic", "image/heif": "heif" };
 
 export function chooseBody(plain: string | null, html: string | null): { kind: "plain" | "html"; content: string } {
   const p = plain?.trim() ?? "";
@@ -62,7 +62,7 @@ export async function parseEmail(raw: ArrayBuffer): Promise<ParsedEmail> {
 }
 
 // Normalises octet-stream attachments by extension; returns null when the type is not accepted.
-function receiptType(a: Attachment): string | null {
+export function receiptType(a: Pick<Attachment, "filename" | "contentType">): string | null {
   const lower = a.contentType.toLowerCase();
   const type = ALIASES[lower] ?? lower;
   if (ACCEPTED.has(type)) return type;
