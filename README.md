@@ -7,7 +7,7 @@ Cloudflare Worker that attaches emailed receipts to FreeAgent bank transaction e
 - `npm run typecheck` checks the Worker and the UI. `npm run build` builds the UI into `ui/dist`.
 - `npm run types` regenerates `worker-configuration.d.ts` after editing `wrangler.jsonc`.
 - CI (`.github/workflows/ci.yml`) runs the typecheck, lint (errors only), build and tests on every PR and every push to `main`. `main` takes changes only through a squash-merged PR with a green `check` job, up to date with `main`. The rules apply to admins too.
-- A push to `main` deploys: after `check` passes, the `deploy` job runs `npm run deploy` in the `production` environment. Only `main` can use that environment. It holds the `CLOUDFLARE_API_TOKEN` secret and the `CLOUDFLARE_ACCOUNT_ID` variable.
+- A push to `main` deploys. Cloudflare Workers Builds watches `main` and runs the build command `npm --prefix ui ci && npm run build`, then the deploy command `npx wrangler d1 migrations apply DB --remote && npx wrangler deploy`. Its API token needs Account > D1 > Edit as well as the Workers permissions it gets by default. Preview builds are off. GitHub holds no Cloudflare token.
 - `wrangler.jsonc` holds the ids and the hostname of the running deployment. For a new deployment, replace them as the setup steps say.
 
 ## One-time setup
@@ -24,7 +24,7 @@ Run these steps in this order. Every command runs from the repo folder.
    - `OWNER_EMAIL`: the only email that Cloudflare Access lets into the UI.
    - `FREEAGENT_CLIENT_ID` and `FREEAGENT_CLIENT_SECRET`: from the FreeAgent developer app.
 5. Set `APP_URL` in `wrangler.jsonc` to the Worker's URL. `FREEAGENT_BASE_URL` selects the FreeAgent company: `https://api.freeagent.com/v2` is the real one, `https://api.sandbox.freeagent.com/v2` is the sandbox. Test against the sandbox first. After a change, deploy and reconnect FreeAgent on the Settings page.
-6. Deploy: `npm run deploy`. After the first deploy, merging to `main` deploys (see above). It builds the UI, applies any new migrations to the remote D1, then deploys. The migrations go first because the new code writes to the new columns. The Images binding needs Images enabled on the Cloudflare account.
+6. Deploy: `npm run deploy`. After the first deploy, connect the repo in Workers Builds (see above) and merging to `main` deploys. It builds the UI, applies any new migrations to the remote D1, then deploys. The migrations go first because the new code writes to the new columns. The Images binding needs Images enabled on the Cloudflare account.
 7. Switch on Cloudflare Access for the Worker. Make the owner's email the only allowed identity.
 8. In Email Routing, verify the `NOTIFY_TO` address as a destination address. The Worker cannot send to an unverified address.
 9. In Email Routing, add a rule that sends mail for the forwarding address to the Worker. When the address is on a subdomain, add the subdomain first (Email Routing, Settings, Subdomains).
