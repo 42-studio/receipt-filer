@@ -29,7 +29,7 @@ Receipt filer has one user, the owner. It holds FreeAgent OAuth tokens that can 
 
 ### Secrets and development
 
-11. Secrets (`FORWARD_ADDRESS`, `ALLOWED_SENDERS`, `NOTIFY_TO`, `OWNER_EMAIL`, `FREEAGENT_CLIENT_ID`, `FREEAGENT_CLIENT_SECRET`) are Worker secrets. They are never in `wrangler.jsonc` vars, code, logs or tests; tests use example values. `.dev.vars` is ignored by git.
+11. Secrets (`FORWARD_ADDRESS`, `ALLOWED_SENDERS`, `NOTIFY_TO`, `OWNER_EMAIL`, `FREEAGENT_CLIENT_ID`, `FREEAGENT_CLIENT_SECRET`) are Worker secrets. They are never in `wrangler.jsonc` vars, code, logs or tests; tests use example values. `.dev.vars` is ignored by git. The Cloudflare API token that deploys is a secret of the GitHub `production` environment, which only `main` can use. Only the `deploy` job reads it, and it never runs for a pull request.
 12. The `dev/` playground and its `/__*` routes exist only in the dev Worker (`dev/wrangler.jsonc`), which is never deployed. The UI loads its dev panel only on `localhost`, and shows it only when the dev Worker answers.
 13. A request that fails answers with a plain message; the exception's details go to the Worker log only. A receipt's stored reason is different on purpose: a failed receipt shows FreeAgent's own error text to the owner, because that text says what to fix in FreeAgent. Neither may ever contain a token or a secret.
 
