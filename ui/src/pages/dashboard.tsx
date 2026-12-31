@@ -290,7 +290,7 @@ function RailCard({ title, count, aside, className, children }: { title: string;
 const RECENT_DAYS = 30;
 
 /**
- * The side feed, top to bottom the way a receipt moves: the two ways in (upload, email), then one card per stage.
+ * The side feed, top to bottom the way a receipt moves: the two ways in (email, upload), then one card per stage.
  * Under each, a faint well, as if receipts drop through a hole into the next. "Reading now" always shows; the cards
  * after it show only when they have something in them.
  */
@@ -298,10 +298,10 @@ function Pipeline({ reading, waiting, filed, now }: { reading: ReceiptRow[]; wai
   return (
     <div className="flex flex-col">
       <Intake />
-      {/* centres of the intake row: upload, then a 12px gap and the 60px email icon (Intake) */}
+      {/* centres of the intake row: the 60px email icon, a 12px gap, then upload (Intake) */}
       <Gap height={36}>
-        <Well left="calc((100% - 72px) / 2)" />
-        <Well left="calc(100% - 30px)" mail />
+        <Well left="30px" mail />
+        <Well left="calc(50% + 36px)" />
       </Gap>
       <ReadingCard items={reading} />
       {waiting.length > 0 && <StageWell lift={reading.length > CAP} tone="drop-well-blue" />}
