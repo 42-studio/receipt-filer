@@ -136,15 +136,15 @@ function BoxHead({ icon: Icon, title, sub, tone, iconKey }: { icon: LucideIcon; 
 }
 
 /**
- * The two ways in, above "Reading now": upload, which takes the width as it is the one you act on here, and a
- * small email icon for the address to forward receipt emails to. The upload box takes a drop anywhere on the page and shows how an upload is going.
+ * The two ways in, above "Reading now": a small email icon for the address to forward receipt emails to, and
+ * upload, which takes the width as it is the one you act on here. The upload box takes a drop anywhere on the page and shows how an upload is going.
  */
 export function Intake() {
   return (
-    // Upload, a 12px gap, then the 60px email icon: the feed's wells line up under these centres (dashboard.tsx).
-    <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-3">
-      <UploadBox />
+    // The 60px email icon, a 12px gap, then upload: the feed's wells line up under these centres (dashboard.tsx).
+    <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-3">
       <EmailBox />
+      <UploadBox />
     </div>
   );
 }
@@ -241,19 +241,22 @@ function EmailBox() {
 
 /**
  * A small card above its parent (a `group`), with a caret pointing at the parent's middle (a 60px icon), shown on
- * hover and keyboard focus, or while `show` is set. It grows out of the caret.
+ * hover and keyboard focus, or while `show` is set. It grows out of the caret. It is part of the parent, so a click
+ * on it is a click on the parent. A clear triangle joins it to the icon, so the pointer can cross to it diagonally.
  */
 function Tip({ show = false, children }: { show?: boolean; children: ReactNode }) {
   return (
     <span
       aria-hidden
       className={cn(
-        "pointer-events-none absolute right-0 bottom-full z-20 mb-2.5 w-max max-w-72 origin-[calc(100%-30px)_100%] rounded-lg bg-popover px-3 py-2 text-left text-xs font-normal text-popover-foreground shadow-lg ring-1 ring-foreground/10 transition-[opacity,scale,translate] duration-150 ease-out",
+        "pointer-events-none absolute left-0 bottom-full z-20 mb-2.5 w-max max-w-72 origin-[30px_100%] rounded-lg bg-popover px-3 py-2 text-left text-xs font-normal text-popover-foreground shadow-lg ring-1 ring-foreground/10 transition-[opacity,scale,translate] duration-150 ease-out group-hover:pointer-events-auto",
         show ? "translate-y-0 scale-100 opacity-100" : "translate-y-1 scale-95 opacity-0 group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100 group-focus-visible:translate-y-0 group-focus-visible:scale-100 group-focus-visible:opacity-100",
       )}
     >
       {children}
-      <span className="absolute right-[25px] -bottom-[5px] size-2.5 rotate-45 border-r border-b border-foreground/10 bg-popover" />
+      {/* From the card's bottom edge to the middle of the icon's right side: it covers little of the upload box, so that stays easy to click. */}
+      <span className="absolute inset-x-0 top-full h-12 [clip-path:polygon(0_0,100%_0,60px_100%,0_100%)]" />
+      <span className="absolute left-[25px] -bottom-[5px] size-2.5 rotate-45 border-r border-b border-foreground/10 bg-popover" />
     </span>
   );
 }
